@@ -763,7 +763,7 @@ export class StmtLowerer {
         if (ts.isIdentifier(initializer)) {
             const type = this.m.converter.typeOfNode(initializer);
             return {
-                target: this.m.moduleFieldForIdentifier(initializer) ?? this.m.localForIdentifier(initializer, type),
+                target: this.expr.lowerLValue(initializer),
                 type,
             };
         }
