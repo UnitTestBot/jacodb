@@ -798,7 +798,7 @@ describe("class lowering", () => {
             && stmt.right._ === "PtrCallExpr" && stmt.right.method.name === "mark")).toBe(true);
     });
 
-    it("marks default rest forwarding unsupported instead of passing a packed array as one argument", () => {
+    it("forwards an inherited rest array through default constructors", () => {
         const { file, diagnostics } = lower(`
             class Grand { constructor(...values: number[]) {} }
             class Base extends Grand {}
@@ -806,18 +806,20 @@ describe("class lowering", () => {
             export function create(): Derived { return new Derived(1, 2); }
         `);
 
-        for (const className of ["Base", "Derived"]) {
+        for (const [className, parent] of [["Base", "Grand"], ["Derived", "Base"]]) {
             const ctor = methodOf(classByName(file, className), "constructor");
             const stmts = ctor.body!.cfg.blocks.flatMap((block) => block.stmts);
+            const forwardedCall = stmts.map(constructorCallOf).find((call) => call !== undefined);
 
             expect(ctor.signature.parameters).toMatchObject([{ name: "values", isRest: true }]);
-            expect(stmts).toContainEqual(expect.objectContaining({ _: "UnsupportedStmt" }));
-            expect(stmts.some((stmt) => constructorCallOf(stmt) !== undefined)).toBe(false);
+            expect(forwardedCall).toMatchObject({
+                method: { declaringClass: { name: parent }, parameters: [{ name: "values", isRest: true }] },
+                args: [{ name: "values" }],
+                forwardRestArguments: true,
+            });
         }
 
-        expect(diagnostics.messages.filter((message) =>
-            message.includes("unsupported default constructor forwarding of rest arguments"),
-        )).toHaveLength(2);
+        expect(diagnostics.messages).toEqual([]);
     });
 
     it("uses an explicit intermediate constructor as the forwarding boundary", () => {
