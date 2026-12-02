@@ -22,13 +22,10 @@ describe("Boolean call binding", () => {
         ]);
     });
 
-    it.each([
-        ["extra arguments", "Boolean(first(), extra())"],
-        ["fixed spreads", "Boolean(...[first(), extra()] as const)"],
-    ])("evaluates %s before converting the first argument", (_name, expression) => {
+    it("evaluates extra arguments before converting the first argument", () => {
         const { file, diagnostics } = lower(`
             export function convert(first: () => number, extra: () => number) {
-                return ${expression};
+                return Boolean(first(), extra());
             }
         `);
         const statements = singleBlockStmts(methodByName(file, "convert"));
@@ -43,15 +40,15 @@ describe("Boolean call binding", () => {
         expect(firstNegationIndex).toBeGreaterThan(lastCallIndex);
     });
 
-    it("preserves evaluation of an unsupported spread argument", () => {
+    it.each(["collect()", "[collect()]"])("preserves evaluation before stopping at spread of %s", (spread) => {
         const { file, diagnostics } = lower(`
-            export function convert(collect: () => number[]) { return Boolean(...collect()); }
+            export function convert(collect: () => number[]) { return Boolean(...${spread}); }
         `);
         const statements = singleBlockStmts(methodByName(file, "convert"));
         const call = statements.findIndex(stmt => stmt._ === "AssignStmt" && stmt.right._ === "PtrCallExpr");
         const unsupported = statements.findIndex(stmt => stmt._ === "AssignStmt" && stmt.right._ === "UnsupportedValue");
 
-        expect(diagnostics.messages).toContainEqual(expect.stringContaining("spread argument has no statically known length"));
+        expect(diagnostics.messages).toContainEqual(expect.stringContaining("a spread argument to the intrinsic Boolean call requires iterator expansion"));
         expect(call).toBeGreaterThanOrEqual(0);
         expect(unsupported).toBeGreaterThan(call);
     });
@@ -102,4 +99,23 @@ describe("Boolean call binding", () => {
             ));
         },
     );
+    it.each([
+        ["const alias = globalThis; alias.Boolean = replacement", "mutation of the standard-library Boolean binding"],
+        ["const alias = globalThis; Reflect.set(alias, 'Boolean', replacement)", "reflective mutation"],
+        ["Object.defineProperty(globalThis, 'Boolean', { value: replacement })", "reflective mutation"],
+    ])("reports a supported-to-detect global mutation via %s", (mutation, reason) => {
+        const { file, diagnostics } = lower(`
+            export function mutate(replacement: BooleanConstructor) {
+                ${mutation};
+                return Boolean(1);
+            }
+        `);
+        const statements = singleBlockStmts(methodByName(file, "mutate"));
+
+        expect(diagnostics.messages).toContainEqual(expect.stringContaining(reason));
+        expect(statements).toContainEqual(expect.objectContaining({
+            right: expect.objectContaining({ _: "UnsupportedValue" }),
+        }));
+    });
+
 });

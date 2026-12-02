@@ -78,6 +78,11 @@ const PROTECTED_STANDARD_LIBRARY_VALUES = {
 } as const;
 type ProtectedStandardLibraryValue = keyof typeof PROTECTED_STANDARD_LIBRARY_VALUES;
 
+const REFLECTIVE_GLOBAL_MUTATIONS = {
+    Object: new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]),
+    Reflect: new Set(["set", "defineProperty", "deleteProperty", "setPrototypeOf"]),
+} as const;
+
 const RELATION_BY_SYNTAX: Partial<Record<ts.SyntaxKind, RelationOp>> = {
     [ts.SyntaxKind.EqualsEqualsToken]: "==",
     [ts.SyntaxKind.ExclamationEqualsToken]: "!=",
@@ -1188,6 +1193,19 @@ export class ExprLowerer {
 
         if (ts.isPropertyAccessExpression(callee)) {
             const methodName = callee.name.text;
+            const receiver = unwrapTransparentExpression(callee.expression);
+            const reflectiveOwner = ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect")
+                ? receiver.text
+                : undefined;
+            const target = node.arguments[0];
+            const mutatesGlobal = reflectiveOwner !== undefined && ts.isIdentifier(receiver)
+                && REFLECTIVE_GLOBAL_MUTATIONS[reflectiveOwner].has(methodName)
+                && this.defaultLibraryGlobalStatus(receiver) === true
+                && target !== undefined && this.isIntrinsicGlobalObject(target);
+            if (mutatesGlobal) {
+                this.lowerCallArguments(node);
+                throw new LoweringError("reflective mutation of the intrinsic globalThis is unsupported");
+            }
 
             // `this.m()` inside a static method targets a static member of the
             // current class, just like `C.m()`.
@@ -1222,11 +1240,7 @@ export class ExprLowerer {
         if (ts.isIdentifier(callee)) {
             const valueDeclaration = this.m.converter.symbolOf(callee)?.valueDeclaration;
             if (this.isStandardLibraryValue(callee, valueDeclaration, "Boolean")) {
-                const args = this.lowerCallArguments(node);
-                const value = args[0] ?? constant("undefined", UNDEFINED_TYPE);
-                // Both operations apply the existing JavaScript truthiness semantics without user code.
-                const negated = this.materialize({ _: "UnopExpr", op: "!", arg: value }, BOOLEAN_TYPE);
-                return { _: "UnopExpr", op: "!", arg: negated };
+                return this.lowerNativeBooleanCall(node);
             }
 
             const resolved = this.resolveCalleeDeclaration(node);
@@ -1281,6 +1295,21 @@ export class ExprLowerer {
             method: this.methodSignatureForCall(node, "%call", UNKNOWN_CLASS_SIGNATURE),
             args: this.lowerCallArguments(node),
         };
+    }
+
+    private lowerNativeBooleanCall(node: ts.CallExpression): ValueDto {
+        const spread = node.arguments.find(ts.isSpreadElement);
+        if (spread !== undefined) {
+            const precedingArguments = node.arguments.slice(0, node.arguments.indexOf(spread));
+            this.lowerArguments(precedingArguments);
+            this.lowerToImmediate(spread.expression);
+            throw new LoweringError("a spread argument to the intrinsic Boolean call requires iterator expansion");
+        }
+
+        const args = this.lowerCallArguments(node);
+        const value = args[0] ?? constant("undefined", UNDEFINED_TYPE);
+        const negated = this.materialize({ _: "UnopExpr", op: "!", arg: value }, BOOLEAN_TYPE);
+        return { _: "UnopExpr", op: "!", arg: negated };
     }
 
     private lowerCallArguments(node: ts.CallExpression): ValueDto[] {
@@ -2182,12 +2211,7 @@ export class ExprLowerer {
 
         if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return undefined;
 
-        const receiver = unwrapTransparentExpression(target.expression);
-        if (!ts.isIdentifier(receiver) || receiver.text !== "globalThis") return undefined;
-
-        // TypeScript represents the intrinsic global object as a symbol without a source declaration.
-        const globalObject = this.m.converter.symbolOf(receiver);
-        if (globalObject === undefined || (globalObject.declarations?.length ?? 0) !== 0) return undefined;
+        if (!this.isIntrinsicGlobalObject(target.expression)) return undefined;
 
         let name: string;
         if (ts.isPropertyAccessExpression(target)) {
@@ -2202,6 +2226,27 @@ export class ExprLowerer {
         return name === "Boolean" || name === "Set"
             ? `mutation of the standard-library ${name} binding is unsupported`
             : undefined;
+    }
+
+    private isIntrinsicGlobalObject(expression: ts.Expression): boolean {
+        let value = unwrapTransparentExpression(expression);
+        const visited = new Set<ts.Symbol>();
+        while (ts.isIdentifier(value)) {
+            const symbol = this.m.converter.symbolOf(value);
+            if (symbol === undefined || visited.has(symbol)) return false;
+
+            // TypeScript represents the global object as a symbol without a source declaration.
+            if (value.text === "globalThis" && (symbol.declarations?.length ?? 0) === 0) return true;
+
+            visited.add(symbol);
+            const declaration = symbol.valueDeclaration;
+            if (declaration === undefined || !ts.isVariableDeclaration(declaration) || declaration.initializer === undefined) {
+                return false;
+            }
+            value = unwrapTransparentExpression(declaration.initializer);
+        }
+
+        return false;
     }
 
     private isStandardLibraryValue(
