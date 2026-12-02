@@ -29,4 +29,20 @@ describe("explicit iterator calls", () => {
             }));
         }
     });
+    it.each(["Symbol", "globalThis.Symbol", 'globalThis["Symbol"]'])(
+        "keeps replacement of %s an explicit boundary",
+        (target) => {
+            const { diagnostics } = lower(`
+                export function mutate(replacement: SymbolConstructor) {
+                    ${target} = replacement;
+                    return [1][Symbol.iterator]();
+                }
+            `);
+
+            expect(diagnostics.messages).toContainEqual(expect.stringContaining(
+                "mutation of the standard-library Symbol binding is unsupported",
+            ));
+        },
+    );
+
 });
