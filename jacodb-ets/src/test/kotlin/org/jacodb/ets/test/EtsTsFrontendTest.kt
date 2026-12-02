@@ -592,17 +592,24 @@ class EtsTsFrontendTest {
     }
 
     @Test
-    fun `named object method is unsupported before allocation through JSON conversion`() {
+    fun `named object method retains its callable own property through JSON conversion`() {
         val dto = runFrontend("export function value() { return { x: 1, method() { return this.x; } }; }")
         val serialized = Json { serializersModule = dtoModule }.encodeToString(dto)
         val roundTripped = EtsFileDto.loadFromJson(serialized)
         val stmts = roundTripped.classes.single { it.signature.name == DEFAULT_ARK_CLASS_NAME }
             .methods.single { it.signature.name == "value" }.body!!.cfg.blocks.flatMap { it.stmts }
 
-        assertTrue(stmts.filterIsInstance<AssignStmtDto>().any { it.right is RawValueDto })
-        assertTrue(stmts.filterIsInstance<AssignStmtDto>().none { it.right is NewExprDto })
-        assertTrue(stmts.none { it is DefineDataPropertyStmtDto })
-        assertTrue(roundTripped.classes.none { it.signature.name.startsWith("%AC") })
+        assertTrue(stmts.filterIsInstance<AssignStmtDto>().none { it.right is RawValueDto })
+        assertTrue(stmts.filterIsInstance<AssignStmtDto>().any { it.right is NewExprDto })
+        val property = stmts.filterIsInstance<DefineDataPropertyStmtDto>()
+            .single { (it.key as? ConstantDto)?.value == "method" }
+        val storedMethod = assertIs<LocalDto>(property.value)
+        val storedType = assertIs<FunctionTypeDto>(storedMethod.type)
+        val owner = roundTripped.toEtsFile().classes.single { it.name == DEFAULT_ARK_CLASS_NAME }
+        val lifted = owner.methods.single { it.name == storedType.signature.name }
+
+        assertTrue(lifted.isObjectLiteralMethod)
+        assertTrue(lifted.parameters.single().type is EtsLexicalEnvType)
     }
 
     @Test

@@ -42,7 +42,7 @@ describe("lexical strict-mode metadata", () => {
         expect(methodByName(ownDirective, "%dflt").isStrictMode).toBe(false);
     });
 
-    it("keeps an unsupported sloppy object method distinct from strict class code", () => {
+    it("keeps a sloppy object method distinct from strict class code", () => {
         const { file, diagnostics } = lower(`
             function object() { return { sloppy() { return 1; } }; }
             class Box {
@@ -52,16 +52,12 @@ describe("lexical strict-mode metadata", () => {
             }
         `);
         const box = file.classes.find(clazz => clazz.signature.name === "Box")!;
+        const lifted = file.classes.flatMap(clazz => clazz.methods)
+            .find(method => method.signature.name.endsWith("$object"));
 
         expect(methodByName(file, "object").isStrictMode).toBe(false);
-        const objectStmts = methodByName(file, "object").body!.cfg.blocks.flatMap((block) => block.stmts);
-        expect(objectStmts).toContainEqual(expect.objectContaining({
-            _: "AssignStmt",
-            right: expect.objectContaining({ _: "UnsupportedValue", kindName: "ObjectLiteralExpression" }),
-        }));
-        expect(diagnostics.messages).toEqual(expect.arrayContaining([
-            expect.stringContaining("object literal method needs a per-evaluation callable own property"),
-        ]));
+        expect(lifted).toMatchObject({ isStrictMode: false });
+        expect(diagnostics.messages).toEqual([]);
         expect(box.methods.length).toBeGreaterThan(3);
         expect(box.methods.every(method => method.isStrictMode === true)).toBe(true);
     });

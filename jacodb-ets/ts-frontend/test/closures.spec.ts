@@ -94,25 +94,34 @@ describe("closures", () => {
             }
         `);
         const closure = methodByName(file, "%AM0$outer");
+        const [environment] = closure.signature.parameters;
+        expect(environment.type._).toBe("LexicalEnvType");
+        if (environment.type._ !== "LexicalEnvType") throw new Error("Expected a lexical environment");
+        const [cell] = environment.type.closures;
         expect(closure.signature.parameters).toMatchObject([
             {
-                name: "%closures0",
                 type: {
                     _: "LexicalEnvType",
-                    closures: [{ name: "current", type: { _: "NumberType" } }],
+                    closures: [{
+                        type: {
+                            _: "LexicalEnvType",
+                            closures: [{ name: "current", type: { _: "NumberType" } }],
+                        },
+                    }],
                 },
             },
             { name: "delta", type: { _: "NumberType" } },
         ]);
         const stmts = singleBlockStmts(closure);
-        expect(stmts.slice(0, 2)).toMatchObject([
-            { left: { name: "%closures0" }, right: { _: "ParameterRef", index: 0 } },
+        expect(stmts.slice(0, 3)).toMatchObject([
+            { left: { name: environment.name }, right: { _: "ParameterRef", index: 0 } },
+            { left: { name: cell.name }, right: { _: "ClosureFieldRef", fieldName: cell.name } },
             { left: { name: "delta" }, right: { _: "ParameterRef", index: 1 } },
         ]);
         expect(stmts).toContainEqual(expect.objectContaining({
             left: expect.objectContaining({
                 _: "ClosureFieldRef",
-                base: { name: "%closures0", type: expect.anything() },
+                base: { name: cell.name, type: expect.anything() },
                 fieldName: "current",
             }),
         }));
@@ -120,9 +129,29 @@ describe("closures", () => {
         expect(closure.body!.locals).not.toContainEqual(expect.objectContaining({ name: "current" }));
         const outer = methodByName(file, "outer");
         expect(outer.body!.locals).toContainEqual(expect.objectContaining({
-            name: "%closures0",
-            type: expect.objectContaining({ _: "LexicalEnvType" }),
+            name: cell.name,
+            type: cell.type,
         }));
+    });
+
+    it("reports a hoisted mutable capture used before its binding is initialized", () => {
+        const { file } = lower(`
+            function outer(): number {
+                const result = read();
+                let value = 1;
+                value = 2;
+                function read() { return value; }
+                return result;
+            }
+        `);
+        const outer = methodByName(file, "outer");
+        const statements = singleBlockStmts(outer);
+
+        expect(statements).toContainEqual(expect.objectContaining({
+            _: "UnsupportedStmt",
+            kindName: "FunctionDeclaration",
+        }));
+        expect(validateEtsFile(file)).toEqual([]);
     });
 
     it("retains lexical this and attaches lifted methods to the enclosing class", () => {
