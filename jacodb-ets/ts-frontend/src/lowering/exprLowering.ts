@@ -39,7 +39,7 @@ import {
     PATTERN_PARAMETER_PREFIX,
 } from "../dto/constants";
 import { FieldDto } from "../dto/model";
-import { bindingIdentifier, buildParameters, BuiltParameters, classLikeDeclarationOf, memberName, modifiersOf, returnTypeOf, unsupportedClassDeclarationReason } from "./astUtils";
+import { bindingIdentifier, buildParameters, BuiltParameters, classLikeDeclarationOf, memberName, modifiersOf, returnTypeOf, unsupportedClassDeclarationReason, unwrapTransparentExpression } from "./astUtils";
 import { BinaryOp, RelationOp, UnaryOp } from "../dto/ops";
 import {
     ClassSignatureDto,
@@ -2461,19 +2461,6 @@ function containsPossibleSideEffect(node: ts.Node): boolean {
 
 
 /** Erase syntax that leaves an expression's runtime value unchanged. */
-function unwrapTransparentExpression(node: ts.Expression): ts.Expression {
-    while (
-        ts.isParenthesizedExpression(node)
-        || ts.isAsExpression(node)
-        || ts.isTypeAssertionExpression(node)
-        || ts.isNonNullExpression(node)
-        || ts.isSatisfiesExpression(node)
-    ) {
-        node = node.expression;
-    }
-    return node;
-}
-
 /** Identifier binding written by an assignment or an increment/decrement, if any. */
 function assignmentTarget(node: ts.Node): ts.Identifier | undefined {
     if (ts.isBinaryExpression(node) && (

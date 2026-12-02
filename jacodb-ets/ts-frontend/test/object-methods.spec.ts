@@ -19,6 +19,74 @@ function expectNativeResult(source: string, expected: unknown): void {
 }
 
 describe("object literal methods", () => {
+    it("shares reassignments of a simple parameter across returned methods", () => {
+        expectNativeResult(`
+            export function value() {
+                function make(count: number) {
+                    return { increment() { ++count; }, read() { return count; } };
+                }
+                const pair = make(1);
+                pair.increment();
+                return pair.read();
+            }
+        `, 2);
+    });
+
+    it("shares a let declared without an initializer and starts it at undefined", () => {
+        expectNativeResult(`
+            export function value() {
+                let count: number;
+                const pair = { increment() { ++count; }, read() { return count; } };
+                if (pair.read() !== undefined) return -1;
+                count = 1;
+                pair.increment();
+                return pair.read();
+            }
+        `, 2);
+    });
+
+    it("keeps deferred self-captures live after object construction and reassignment", () => {
+        expectNativeResult(`
+            export function value() {
+                let counter = {
+                    read() { return counter.value; },
+                    value: 1,
+                };
+                const original = counter;
+                counter = { read() { return 2; }, value: 2 };
+                return original.read();
+            }
+        `, 2);
+    });
+
+    it.each([
+        ["possible TDZ access during a non-deferred initializer", `
+            const counter = { read() { return counter.value; }, value: (() => counter.read())() };
+            return counter.read();
+        `],
+        ["mutable var", `
+            var count = 1;
+            const pair = { increment() { ++count; }, read() { return count; } };
+            pair.increment();
+            return pair.read();
+        `],
+        ["mutable parameter in defaults", `
+            function make(count: number, read = () => count) { count++; return read(); }
+            return make(1);
+        `],
+        ["per-iteration let", `
+            for (let count = 1; count < 3; count++) {
+                const pair = { read() { return count; } };
+                return pair.read();
+            }
+            return 0;
+        `],
+    ])("makes unsupported %s an explicit capture boundary", (_name, body) => {
+        const { diagnostics } = lower(`export function value() { ${body} }`);
+
+        expect(diagnostics.messages).toContainEqual(expect.stringContaining("requires a supported initialized lexical cell"));
+    });
+
     it("creates a fresh own function on each evaluation of one method definition", () => {
         expectNativeResult(`
             export function value() {

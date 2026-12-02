@@ -503,3 +503,16 @@ export function scopeFunctionType(ctx: LoweringContext, decl: ts.FunctionDeclara
     }
     return type;
 }
+
+export function unwrapTransparentExpression(node: ts.Expression): ts.Expression {
+    while (
+        ts.isParenthesizedExpression(node)
+        || ts.isAsExpression(node)
+        || ts.isTypeAssertionExpression(node)
+        || ts.isNonNullExpression(node)
+        || ts.isSatisfiesExpression(node)
+    ) {
+        node = node.expression;
+    }
+    return node;
+}

@@ -1056,9 +1056,20 @@ export class StmtLowerer {
         const local = this.m.moduleFieldForIdentifier(decl.name)
             ?? this.m.localForIdentifier(decl.name, declaredType);
         if (decl.initializer !== undefined) {
+            const deferredCell = local._ === "Local"
+                ? this.m.initializeDeferredSharedCapture(decl.name, local)
+                : undefined;
+            if (deferredCell !== undefined) {
+                const value = this.expr.lowerToImmediate(decl.initializer);
+                this.m.cfg.emit({ _: "AssignStmt", left: deferredCell, right: value });
+                return;
+            }
+
             const value = this.expr.lowerExpr(decl.initializer);
             this.m.cfg.emit({ _: "AssignStmt", left: local, right: value });
-            if (local._ === "Local") this.m.initializeSharedCapture(decl, local);
+        }
+        if (local._ === "Local") {
+            this.m.initializeSharedCapture(decl.name, local, decl.initializer !== undefined);
         }
     }
 

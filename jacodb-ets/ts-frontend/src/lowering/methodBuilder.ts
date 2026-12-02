@@ -18,13 +18,14 @@ import * as ts from "typescript";
 import { DEFAULT_ARK_CLASS_NAME, FORBIDDEN_LOCAL_PREFIX, TEMP_LOCAL_PREFIX } from "../dto/constants";
 import { BodyDto, ClassDto, LocalDeclDto, MethodDto, SourceSpanDto } from "../dto/model";
 import { ClassSignatureDto, FieldSignatureDto, FileSignatureDto } from "../dto/signatures";
-import { ClassTypeDto, LexicalEnvTypeDto, TypeDto, UNKNOWN_TYPE, VOID_TYPE } from "../dto/types";
+import { ClassTypeDto, LexicalEnvTypeDto, TypeDto, UNDEFINED_TYPE, UNKNOWN_TYPE, VOID_TYPE } from "../dto/types";
 import { ClosureFieldRefDto, LocalDto, StaticFieldRefDto, ValueDto } from "../dto/values";
 import { TypeConverter } from "../types/convert";
 import { scopeFunctionImplementation, scopeFunctionType } from "./astUtils";
 import type { BuiltParameters } from "./astUtils";
 import { CfgBuilder } from "./cfg";
 import { Diagnostics, LoweringError, syntaxKindName } from "./diagnostics";
+import { mutableCapturedParameters, type MutableCapture } from "./mutableCaptures";
 
 /**
  * Registry for anonymous methods (`%AM<n>$<method>`, closures) and anonymous
@@ -71,7 +72,7 @@ export class MethodContext {
     private readonly locals = new Map<string, LocalDto>();
     private readonly symbolLocals = new Map<ts.Symbol, LocalDto>();
     private readonly capturedRefs = new Map<ts.Symbol, ClosureFieldRefDto>();
-    private readonly sharedCaptures = new Set<ts.Symbol>();
+    private readonly sharedCaptures = new Map<ts.Symbol, MutableCapture>();
     private readonly localNameCounters = new Map<string, number>();
     private tempCount = 0;
     private closureEnvCount = 0;
@@ -194,32 +195,51 @@ export class MethodContext {
         return field === undefined ? undefined : { _: "StaticFieldRef", field };
     }
 
-    planSharedCaptures(symbols: readonly ts.Symbol[]): void {
-        for (const symbol of symbols) this.sharedCaptures.add(symbol);
+    planSharedCaptures(captures: readonly MutableCapture[]): void {
+        for (const capture of captures) this.sharedCaptures.set(capture.symbol, capture);
     }
 
-    initializeSharedCapture(declaration: ts.VariableDeclaration, local: LocalDto): void {
-        if (!ts.isIdentifier(declaration.name)) return;
-        const symbol = this.symbolForIdentifier(declaration.name);
-        if (symbol === undefined || !this.sharedCaptures.has(symbol)) return;
+    initializeSharedCapture(identifier: ts.Identifier, local: LocalDto, hasInitializer: boolean): void {
+        const symbol = this.symbolForIdentifier(identifier);
+        if (symbol === undefined || this.sharedCaptures.get(symbol)?.supportsSharedCell !== true) return;
 
+        const slotType = hasInitializer ? local.type : UNKNOWN_TYPE;
         const type: LexicalEnvTypeDto = {
             _: "LexicalEnvType",
             method: { declaringClass: this.declaringClass, name: this.methodName, parameters: [], returnType: VOID_TYPE },
-            closures: [{ name: local.name, type: local.type }],
+            closures: [{ name: local.name, type: slotType }],
         };
         const holder = this.newClosureEnvironment(type);
         const fresh = this.newClosureEnvironment(type);
 
-        // Reading the unassigned environment materializes a fresh cell; the local
-        // holding its reference is reused until this declaration executes again.
-        this.cfg.withOrigin(undefined, () => this.cfg.emit({ _: "AssignStmt", left: holder, right: fresh }));
+        // Reading the unassigned environment materializes a fresh cell at the binding's declaration.
+        this.cfg.withOrigin(undefined, () => {
+            if (!hasInitializer) {
+                this.cfg.emit({
+                    _: "AssignStmt",
+                    left: local,
+                    right: { _: "Constant", type: UNDEFINED_TYPE, value: "undefined" },
+                });
+            }
+            this.cfg.emit({ _: "AssignStmt", left: holder, right: fresh });
+        });
         this.capturedRefs.set(symbol, {
             _: "ClosureFieldRef",
             base: { name: holder.name, type },
             fieldName: local.name,
-            type: local.type,
+            type: slotType,
         });
+    }
+
+    initializeDeferredSharedCapture(identifier: ts.Identifier, local: LocalDto): ClosureFieldRefDto | undefined {
+        const symbol = this.symbolForIdentifier(identifier);
+        if (symbol === undefined) return undefined;
+
+        const capture = this.sharedCaptures.get(symbol);
+        if (capture?.initializeBeforeValue !== true || !capture.supportsSharedCell) return undefined;
+
+        this.initializeSharedCapture(identifier, local, /* hasInitializer */ false);
+        return this.capturedRefs.get(symbol);
     }
 
     /** Captured slots handle reads and writes in both the declaring and lifted methods. */
@@ -229,7 +249,7 @@ export class MethodContext {
 
         const captured = this.capturedRefs.get(symbol);
         if (captured === undefined && this.sharedCaptures.has(symbol)) {
-            throw new LoweringError(`mutable capture of '${node.text}' requires an initialized block-local binding`);
+            throw new LoweringError(`mutable capture of '${node.text}' requires a supported initialized lexical cell`);
         }
         return captured;
     }
@@ -243,7 +263,7 @@ export class MethodContext {
         return {
             identifier: node,
             outerLocal: this.getOrCreateLocal(captured.base.name, captured.base.type),
-            type,
+            type: captured.type,
             forwardedFieldName: captured.fieldName,
         };
     }
@@ -353,6 +373,10 @@ export class MethodContext {
 
     /** Parameter bindings are initially in the temporal dead zone, including patterns. */
     private beginParameterInitialization(parameters: BuiltParameters["prologueParams"]): void {
+        const sourceParameter = parameters[0]?.identifier?.parent ?? parameters[0]?.pattern?.parent;
+        if (sourceParameter !== undefined && ts.isParameter(sourceParameter)) {
+            this.planSharedCaptures(mutableCapturedParameters(sourceParameter, this.converter));
+        }
         const addBinding = (name: ts.BindingName): void => {
             if (ts.isIdentifier(name)) {
                 const symbol = this.symbolForIdentifier(name);
@@ -397,7 +421,10 @@ export class MethodContext {
                 right: { _: "ParameterRef", index, type: param.type },
             });
             afterParameter?.(param, local);
-            if (param.identifier !== undefined) this.markParameterInitialized(param.identifier);
+            if (param.identifier !== undefined) {
+                this.markParameterInitialized(param.identifier);
+                this.initializeSharedCapture(param.identifier, local, /* hasInitializer */ true);
+            }
         });
         this.uninitializedParameters.clear();
         if (!earlyThis) this.emitThisAssignment();
@@ -477,7 +504,10 @@ export class MethodContext {
                 right: { _: "ParameterRef", index: index + 1, type: param.type },
             });
             afterParameter?.(param, local);
-            if (param.identifier !== undefined) this.markParameterInitialized(param.identifier);
+            if (param.identifier !== undefined) {
+                this.markParameterInitialized(param.identifier);
+                this.initializeSharedCapture(param.identifier, local, /* hasInitializer */ true);
+            }
         });
         this.uninitializedParameters.clear();
         if (!earlyThis) this.emitThisAssignment(receiver);

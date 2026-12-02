@@ -352,8 +352,8 @@ describe("expression evaluation snapshots", () => {
             (stmt) => stmt._ === "AssignStmt"
                 && stmt.left._ === "Local"
                 && stmt.left.name === firstArgument.name
-                && stmt.right._ === "Local"
-                && stmt.right.name === "x",
+                && stmt.right._ === "ClosureFieldRef"
+                && stmt.right.fieldName === "x",
         );
         expect(firstArgument.name).toMatch(/^%/);
         expect(snapshot).toBeDefined();
@@ -408,8 +408,8 @@ describe("expression evaluation snapshots", () => {
             (stmt) => stmt._ === "AssignStmt"
                 && stmt.left._ === "Local"
                 && stmt.left.name === left.name
-                && stmt.right._ === "Local"
-                && stmt.right.name === "x",
+                && stmt.right._ === "ClosureFieldRef"
+                && stmt.right.fieldName === "x",
         )).toBe(true);
     });
 
@@ -549,8 +549,8 @@ describe("expression evaluation snapshots", () => {
             (stmt) => stmt._ === "AssignStmt"
                 && stmt.left._ === "Local"
                 && stmt.left.name === receiver.name
-                && stmt.right._ === "Local"
-                && stmt.right.name === "service",
+                && stmt.right._ === "ClosureFieldRef"
+                && stmt.right.fieldName === "service",
         )).toBe(true);
 
         const calleeStmts = flattened(methodByName(file, "callee"));
@@ -562,8 +562,8 @@ describe("expression evaluation snapshots", () => {
             (stmt) => stmt._ === "AssignStmt"
                 && stmt.left._ === "Local"
                 && stmt.left.name === (calleeCall.expr.ptr as { name: string }).name
-                && stmt.right._ === "Local"
-                && stmt.right.name === "callback",
+                && stmt.right._ === "ClosureFieldRef"
+                && stmt.right.fieldName === "callback",
         )).toBe(true);
 
         const ctorStmts = flattened(methodByName(file, "ctor"));
@@ -578,8 +578,8 @@ describe("expression evaluation snapshots", () => {
             (stmt) => stmt._ === "AssignStmt"
                 && stmt.left._ === "Local"
                 && stmt.left.name === firstArgument.name
-                && stmt.right._ === "Local"
-                && stmt.right.name === "x",
+                && stmt.right._ === "ClosureFieldRef"
+                && stmt.right.fieldName === "x",
         )).toBe(true);
     });
 

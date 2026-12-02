@@ -27,32 +27,8 @@ export function executeObjectIr(file: EtsFileDto, name: string, args: unknown[] 
     const invoke = (method: MethodDto, supplied: unknown[], receiver: unknown): unknown => {
         if (method.body === undefined) throw new Error(`bodyless test method ${method.signature.name}`);
         const locals = new Map<string, unknown>();
-        const environment = (type: LexicalEnvTypeDto): object => {
-            const slots = new Set(type.closures.map((capture) => capture.name));
-            const capturedEnvironments = new Map(
-                type.closures
-                    .filter((capture) => capture.type._ === "LexicalEnvType")
-                    .map((capture) => [capture.name, locals.get(capture.name)]),
-            );
-            const checkSlot = (key: PropertyKey): string => {
-                const name = String(key);
-                if (!slots.has(name)) throw new Error(`undeclared test capture ${name}`);
-                return name;
-            };
-
-            return new Proxy({}, {
-                get: (_target, key) => {
-                    const name = checkSlot(key);
-                    return capturedEnvironments.has(name) ? capturedEnvironments.get(name) : locals.get(name);
-                },
-                set: (_target, key, value) => {
-                    const name = checkSlot(key);
-                    const storage = capturedEnvironments.has(name) ? capturedEnvironments : locals;
-                    storage.set(name, value);
-                    return true;
-                },
-            });
-        };
+        const environment = (type: LexicalEnvTypeDto): object =>
+            Object.fromEntries(type.closures.map((capture) => [capture.name, locals.get(capture.name)]));
         const captureEnvironment = (reference: ClosureFieldRefDto): Record<string, unknown> => {
             const type = reference.base.type;
             const isDeclaredCapture = type._ === "LexicalEnvType"
