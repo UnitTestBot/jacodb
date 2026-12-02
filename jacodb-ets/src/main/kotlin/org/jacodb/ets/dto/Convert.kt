@@ -531,6 +531,7 @@ class EtsMethodBuilder(
             type = type.toEtsType(),
             isSuperCall = isSuperCall,
             wellKnownSymbol = wellKnownSymbol.toEtsWellKnownSymbol(),
+            forwardRestArguments = forwardRestArguments,
         )
 
         is StaticCallExprDto -> EtsStaticCallExpr(

@@ -143,7 +143,7 @@ export class ClassBuilder {
             methods.push(
                 ctorDecl !== undefined
                     ? this.buildConstructor(signature, ctorDecl, superClass?.signature)
-                    : this.synthesizeDefaultConstructor(signature, decl, superClass),
+                    : this.synthesizeDefaultConstructor(signature, superClass),
             );
         } else {
             this.ctx.diagnostics.warn(decl, `class bodies retained without definition semantics: ${definitionFailure}`);
@@ -505,7 +505,6 @@ export class ClassBuilder {
 
     private synthesizeDefaultConstructor(
         declaringClass: ClassSignatureDto,
-        decl: ts.ClassLikeDeclaration,
         superClass?: { signature: ClassSignatureDto; constructorDecl?: ts.ConstructorDeclaration },
     ): MethodDto {
         const classType: ClassTypeDto = { _: "ClassType", signature: declaringClass };
@@ -513,26 +512,7 @@ export class ClassBuilder {
         const inherited = superClass?.constructorDecl !== undefined
             ? buildParameters(this.ctx, superClass.constructorDecl)
             : { parameters: [], prologueParams: [] };
-        const hasRestParameter = inherited.parameters.some((parameter) => parameter.isRest === true);
-        if (hasRestParameter) {
-            // ParameterRef for a rest parameter is already a packed array. Passing
-            // it as one call argument would pack it again in the base constructor.
-            this.ctx.diagnostics.warn(decl, "unsupported default constructor forwarding of rest arguments");
-            m.withOrigin(decl, () => m.cfg.emit(unsupportedStmt(decl)));
-            return {
-                signature: {
-                    declaringClass,
-                    name: CONSTRUCTOR_NAME,
-                    parameters: inherited.parameters,
-                    returnType: classType,
-                },
-                modifiers: 0,
-                decorators: [],
-                isStrictMode: true,
-                body: m.build(),
-            };
-        }
-
+        const hasRestParameter = inherited.parameters[inherited.parameters.length - 1]?.isRest === true;
         m.emitPrologue(inherited.prologueParams);
         if (superClass !== undefined) {
             const thisLocal = m.getOrCreateLocal("this", classType);
@@ -552,6 +532,7 @@ export class ClassBuilder {
                             ? m.localForIdentifier(param.identifier, param.type)
                             : m.getOrCreateLocal(param.name, param.type),
                     ),
+                    ...(hasRestParameter ? { forwardRestArguments: true } : {}),
                 },
             });
         }
