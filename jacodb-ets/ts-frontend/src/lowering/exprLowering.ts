@@ -327,6 +327,7 @@ export class ExprLowerer {
             return { _: "AwaitExpr", arg: this.lowerToImmediate(node.expression) };
         }
         if (ts.isDeleteExpression(node)) {
+            this.ensureSupportedSymbolMutation(node.expression);
             return { _: "DeleteExpr", arg: this.lowerExpr(node.expression) };
         }
         if (ts.isVoidExpression(node)) {
@@ -724,6 +725,7 @@ export class ExprLowerer {
 
     /** Assignment target. */
     lowerLValue(node: ts.Expression, laterExpression?: ts.Expression): LValueDto {
+        this.ensureSupportedSymbolMutation(node);
         if (ts.isIdentifier(node) && this.m.isUninitializedParameter(node)) {
             throwRuntimeError(this.m, "ReferenceError", `Cannot access '${node.text}' before initialization`);
         }
@@ -959,6 +961,11 @@ export class ExprLowerer {
             const rhs = this.lowerToImmediate(node.right);
             throwRuntimeError(this.m, "ReferenceError", `Cannot access '${targetNode.text}' before initialization`);
             return rhs;
+        }
+
+        if (opKind === ts.SyntaxKind.EqualsToken && this.isIntrinsicSymbolTarget(targetNode)) {
+            this.lowerToImmediate(node.right);
+            throw new LoweringError("mutation of the standard-library Symbol binding is unsupported");
         }
 
         let target = this.lowerLValue(node.left, node.right);
@@ -1231,6 +1238,17 @@ export class ExprLowerer {
             }
 
             const receiver = this.snapshotToLocal(callee.expression);
+            if (node.arguments.length === 0 && this.isStandardIteratorKey(callee.argumentExpression)) {
+                this.ensureSupportedClassMemberLookup(callee);
+                return {
+                    _: "InstanceCallExpr",
+                    instance: receiver,
+                    method: this.methodSignatureForCall(node, "Symbol.iterator", UNKNOWN_CLASS_SIGNATURE),
+                    args: [],
+                    wellKnownSymbol: "iterator",
+                };
+            }
+
             const key = this.propertyAccessKey(this.lowerToImmediate(callee.argumentExpression), receiver);
             this.ensureSupportedClassMemberLookup(callee);
             const ptr = this.materialize({
@@ -1256,6 +1274,46 @@ export class ExprLowerer {
             method: this.methodSignatureForCall(node, "%call", UNKNOWN_CLASS_SIGNATURE),
             args: this.lowerCallArguments(node),
         };
+    }
+
+    private ensureSupportedSymbolMutation(target: ts.Expression): void {
+        if (this.isIntrinsicSymbolTarget(target)) {
+            throw new LoweringError("mutation of the standard-library Symbol binding is unsupported");
+        }
+    }
+
+    private isIntrinsicSymbolTarget(expression: ts.Expression): boolean {
+        const target = unwrapTransparentExpression(expression);
+        if (ts.isIdentifier(target)) {
+            return target.text === "Symbol" && this.defaultLibraryGlobalStatus(target) === true;
+        }
+
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+
+        const receiver = unwrapTransparentExpression(target.expression);
+        if (!ts.isIdentifier(receiver) || receiver.text !== "globalThis") return false;
+
+        const globalObject = this.m.converter.symbolOf(receiver);
+        if (globalObject === undefined || (globalObject.declarations?.length ?? 0) !== 0) return false;
+
+        if (ts.isPropertyAccessExpression(target)) return target.name.text === "Symbol";
+
+        const key = unwrapTransparentExpression(target.argumentExpression);
+        return ts.isStringLiteralLike(key) && key.text === "Symbol";
+    }
+
+    private isStandardIteratorKey(expression: ts.Expression): boolean {
+        const key = unwrapTransparentExpression(expression);
+        if (!ts.isPropertyAccessExpression(key) || key.questionDotToken !== undefined) return false;
+        if (!ts.isIdentifier(key.expression) || key.expression.text !== "Symbol" || key.name.text !== "iterator") {
+            return false;
+        }
+
+        const propertyDeclarations = this.m.converter.symbolOf(key.name)?.declarations ?? [];
+        return this.defaultLibraryGlobalStatus(key.expression) === true && propertyDeclarations.length > 0
+            && propertyDeclarations.every((declaration) =>
+                this.m.ctx.isDefaultLibrarySourceFile(declaration.getSourceFile()),
+            );
     }
 
     private lowerCallArguments(node: ts.CallExpression): ValueDto[] {
