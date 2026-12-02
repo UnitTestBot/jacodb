@@ -1231,6 +1231,17 @@ export class ExprLowerer {
             }
 
             const receiver = this.snapshotToLocal(callee.expression);
+            if (node.arguments.length === 0 && this.isStandardIteratorKey(callee.argumentExpression)) {
+                this.ensureSupportedClassMemberLookup(callee);
+                return {
+                    _: "InstanceCallExpr",
+                    instance: receiver,
+                    method: this.methodSignatureForCall(node, "Symbol.iterator", UNKNOWN_CLASS_SIGNATURE),
+                    args: [],
+                    wellKnownSymbol: "iterator",
+                };
+            }
+
             const key = this.propertyAccessKey(this.lowerToImmediate(callee.argumentExpression), receiver);
             this.ensureSupportedClassMemberLookup(callee);
             const ptr = this.materialize({
@@ -1256,6 +1267,20 @@ export class ExprLowerer {
             method: this.methodSignatureForCall(node, "%call", UNKNOWN_CLASS_SIGNATURE),
             args: this.lowerCallArguments(node),
         };
+    }
+
+    private isStandardIteratorKey(expression: ts.Expression): boolean {
+        const key = unwrapTransparentExpression(expression);
+        if (!ts.isPropertyAccessExpression(key) || key.questionDotToken !== undefined) return false;
+        if (!ts.isIdentifier(key.expression) || key.expression.text !== "Symbol" || key.name.text !== "iterator") {
+            return false;
+        }
+
+        const propertyDeclarations = this.m.converter.symbolOf(key.name)?.declarations ?? [];
+        return this.defaultLibraryGlobalStatus(key.expression) === true && propertyDeclarations.length > 0
+            && propertyDeclarations.every((declaration) =>
+                this.m.ctx.isDefaultLibrarySourceFile(declaration.getSourceFile()),
+            );
     }
 
     private lowerCallArguments(node: ts.CallExpression): ValueDto[] {

@@ -19,7 +19,7 @@
 import * as ts from "typescript";
 import { COMPUTED_MEMBER_NAME, CONSTRUCTOR_NAME, DEFAULT_ARK_CLASS_NAME, INSTANCE_INIT_METHOD_NAME, Modifier, PATTERN_PARAMETER_PREFIX, STATIC_INIT_METHOD_NAME } from "../dto/constants";
 import { DecoratorDto } from "../dto/model";
-import { MethodParameterDto, MethodSignatureDto } from "../dto/signatures";
+import { KnownSymbolKey, MethodParameterDto, MethodSignatureDto } from "../dto/signatures";
 import { FunctionTypeDto, TypeDto, UNKNOWN_TYPE } from "../dto/types";
 import type { LoweringContext } from "./methodBuilder";
 
@@ -35,10 +35,10 @@ export function memberName(name: ts.PropertyName | ts.BindingName | ts.EntityNam
 
 export interface ClassMemberKey {
     name: string;
-    wellKnownSymbol?: "iterator";
+    wellKnownSymbol?: KnownSymbolKey;
 }
 
-/** Literal keys and the unshadowed standard-library iterator key. */
+/** Literal keys and known Symbol identities. */
 export function classMemberKey(name: ts.PropertyName, checker: ts.TypeChecker): ClassMemberKey | undefined {
     if (!ts.isComputedPropertyName(name)) return { name: memberName(name) };
 
@@ -52,6 +52,10 @@ export function classMemberKey(name: ts.PropertyName, checker: ts.TypeChecker): 
         && expression.operator === ts.SyntaxKind.MinusToken
         && ts.isNumericLiteral(expression.operand);
     if (isNegativeNumber) return literalClassMemberKey(String(-Number(expression.operand.text)));
+
+    if (ts.isMethodDeclaration(name.parent) && isNodeInspectCustom(expression, checker)) {
+        return { name: "nodejs.util.inspect.custom", wellKnownSymbol: "nodeInspectCustom" };
+    }
 
     const isIteratorAccess = ts.isPropertyAccessExpression(expression)
         && expression.name.text === "iterator"
@@ -71,6 +75,49 @@ export function classMemberKey(name: ts.PropertyName, checker: ts.TypeChecker): 
     if (!isIntrinsic) return undefined;
 
     return { name: "Symbol.iterator", wellKnownSymbol: "iterator" };
+}
+
+function isNodeInspectCustom(expression: ts.Expression, checker: ts.TypeChecker): boolean {
+    if (!ts.isPropertyAccessExpression(expression) || expression.questionDotToken !== undefined
+        || expression.name.text !== "custom") return false;
+
+    const inspect = expression.expression;
+    try {
+        if (ts.isIdentifier(inspect)) {
+            const binding = checker.getSymbolAtLocation(inspect)?.declarations?.find(ts.isImportSpecifier);
+            if (binding === undefined || binding.isTypeOnly) return false;
+            if ((binding.propertyName ?? binding.name).text !== "inspect") return false;
+            return isNodeUtilImport(binding.parent.parent, checker);
+        }
+
+        const isNamespaceAccess = ts.isPropertyAccessExpression(inspect) && inspect.questionDotToken === undefined
+            && inspect.name.text === "inspect" && ts.isIdentifier(inspect.expression);
+        if (!isNamespaceAccess) return false;
+
+        const binding = checker.getSymbolAtLocation(inspect.expression)?.declarations?.find(ts.isNamespaceImport);
+        return binding !== undefined && isNodeUtilImport(binding.parent, checker);
+    } catch {
+        return false;
+    }
+}
+
+function isNodeUtilImport(clause: ts.ImportClause, checker: ts.TypeChecker): boolean {
+    const declaration = clause.parent;
+    if (clause.isTypeOnly || !ts.isImportDeclaration(declaration)) return false;
+
+    const specifier = declaration.moduleSpecifier;
+    if (!ts.isStringLiteral(specifier) || (specifier.text !== "node:util" && specifier.text !== "util")) return false;
+
+    // Node itself provides this module when the project omits Node's type
+    // declarations. A resolved project replacement is outside that contract.
+    const moduleSymbol = checker.getSymbolAtLocation(specifier);
+    if (moduleSymbol === undefined) return true;
+
+    const moduleDeclarations = moduleSymbol.declarations ?? [];
+    return moduleDeclarations.length > 0 && moduleDeclarations.every((member) => {
+        const file = member.getSourceFile();
+        return file.isDeclarationFile && /(?:^|[/\\])@types[/\\]node[/\\]util\.d\.ts$/.test(file.fileName);
+    });
 }
 
 function literalClassMemberKey(name: string): ClassMemberKey | undefined {

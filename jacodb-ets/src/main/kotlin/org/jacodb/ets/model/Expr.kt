@@ -851,7 +851,7 @@ interface EtsCallExpr : EtsExpr, CommonCallExpr {
 }
 
 /** Intrinsic symbol keys selected by language operations, independent of source bindings named Symbol. */
-enum class EtsWellKnownSymbol { ITERATOR }
+enum class EtsWellKnownSymbol { ITERATOR, NODE_INSPECT_CUSTOM }
 
 data class EtsInstanceCallExpr(
     override val instance: EtsLocal,

@@ -882,6 +882,7 @@ fun MethodSignatureDto.toEtsMethodSignature(): EtsMethodSignature {
 private fun String?.toEtsWellKnownSymbol(): EtsWellKnownSymbol? = when (this) {
     null -> null
     "iterator" -> EtsWellKnownSymbol.ITERATOR
+    "nodeInspectCustom" -> EtsWellKnownSymbol.NODE_INSPECT_CUSTOM
     else -> error("Unknown intrinsic symbol key: $this")
 }
 
