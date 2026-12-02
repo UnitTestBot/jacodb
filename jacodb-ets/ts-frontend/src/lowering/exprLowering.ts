@@ -72,7 +72,11 @@ import { syntaxKindName, unsupportedValue } from "./diagnostics";
 import { MethodContext } from "./methodBuilder";
 import { IteratorLowerer, throwRuntimeError } from "./iteratorLowering";
 
-const SET_STANDARD_LIBRARY_FILE = "lib.es2015.collection.d.ts";
+const PROTECTED_STANDARD_LIBRARY_VALUES = {
+    Boolean: "lib.es5.d.ts",
+    Set: "lib.es2015.collection.d.ts",
+} as const;
+type ProtectedStandardLibraryValue = keyof typeof PROTECTED_STANDARD_LIBRARY_VALUES;
 
 const RELATION_BY_SYNTAX: Partial<Record<ts.SyntaxKind, RelationOp>> = {
     [ts.SyntaxKind.EqualsEqualsToken]: "==",
@@ -330,7 +334,7 @@ export class ExprLowerer {
             return { _: "AwaitExpr", arg: this.lowerToImmediate(node.expression) };
         }
         if (ts.isDeleteExpression(node)) {
-            this.ensureSupportedSetMutation(node.expression);
+            this.ensureSupportedIntrinsicMutation(node.expression);
             return { _: "DeleteExpr", arg: this.lowerExpr(node.expression) };
         }
         if (ts.isVoidExpression(node)) {
@@ -728,7 +732,7 @@ export class ExprLowerer {
 
     /** Assignment target. */
     lowerLValue(node: ts.Expression, laterExpression?: ts.Expression): LValueDto {
-        this.ensureSupportedSetMutation(node);
+        this.ensureSupportedIntrinsicMutation(node);
         if (ts.isIdentifier(node) && this.m.isUninitializedParameter(node)) {
             throwRuntimeError(this.m, "ReferenceError", `Cannot access '${node.text}' before initialization`);
         }
@@ -966,10 +970,11 @@ export class ExprLowerer {
             return rhs;
         }
 
-        if (opKind === ts.SyntaxKind.EqualsToken && this.isGlobalSetTarget(targetNode)) {
+        const unsupportedMutation = this.intrinsicMutationReason(targetNode);
+        if (opKind === ts.SyntaxKind.EqualsToken && unsupportedMutation !== undefined) {
             if (ts.isElementAccessExpression(targetNode)) this.lowerToImmediate(targetNode.argumentExpression);
             this.lowerToImmediate(node.right);
-            throw new LoweringError("mutation of the standard-library Set binding is unsupported");
+            throw new LoweringError(unsupportedMutation);
         }
 
         let target = this.lowerLValue(node.left, node.right);
@@ -1215,6 +1220,15 @@ export class ExprLowerer {
         }
 
         if (ts.isIdentifier(callee)) {
+            const valueDeclaration = this.m.converter.symbolOf(callee)?.valueDeclaration;
+            if (this.isStandardLibraryValue(callee, valueDeclaration, "Boolean")) {
+                const args = this.lowerCallArguments(node);
+                const value = args[0] ?? constant("undefined", UNDEFINED_TYPE);
+                // Both operations apply the existing JavaScript truthiness semantics without user code.
+                const negated = this.materialize({ _: "UnopExpr", op: "!", arg: value }, BOOLEAN_TYPE);
+                return { _: "UnopExpr", op: "!", arg: negated };
+            }
+
             const resolved = this.resolveCalleeDeclaration(node);
             if (resolved === undefined && !isDeclaredLocalValue(this.m, callee)) {
                 // Fully unresolved global callee — static call with the UNKNOWN class.
@@ -2148,52 +2162,74 @@ export class ExprLowerer {
         return UNKNOWN_CLASS_SIGNATURE;
     }
 
-    private ensureSupportedSetMutation(target: ts.Expression): void {
-        if (this.isGlobalSetTarget(target)) {
-            throw new LoweringError("mutation of the standard-library Set binding is unsupported");
-        }
+    private ensureSupportedIntrinsicMutation(target: ts.Expression): void {
+        const reason = this.intrinsicMutationReason(target);
+        if (reason !== undefined) throw new LoweringError(reason);
     }
 
-    private isGlobalSetTarget(expression: ts.Expression): boolean {
+    private intrinsicMutationReason(expression: ts.Expression): string | undefined {
         const target = unwrapTransparentExpression(expression);
         if (ts.isIdentifier(target)) {
-            return this.standardLibrarySetSignature(target, this.m.converter.symbolOf(target)) !== undefined;
+            const name = target.text;
+            if (name !== "Boolean" && name !== "Set") return undefined;
+
+            const declaration = this.m.converter.symbolOf(target)?.valueDeclaration;
+            if (this.isStandardLibraryValue(target, declaration, name)) {
+                return `mutation of the standard-library ${name} binding is unsupported`;
+            }
+            return undefined;
         }
 
-        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return undefined;
 
         const receiver = unwrapTransparentExpression(target.expression);
-        if (!ts.isIdentifier(receiver) || receiver.text !== "globalThis") return false;
+        if (!ts.isIdentifier(receiver) || receiver.text !== "globalThis") return undefined;
 
         // TypeScript represents the intrinsic global object as a symbol without a source declaration.
         const globalObject = this.m.converter.symbolOf(receiver);
-        if (globalObject === undefined || (globalObject.declarations?.length ?? 0) !== 0) return false;
+        if (globalObject === undefined || (globalObject.declarations?.length ?? 0) !== 0) return undefined;
 
-        if (ts.isPropertyAccessExpression(target)) return target.name.text === "Set";
+        let name: string;
+        if (ts.isPropertyAccessExpression(target)) {
+            name = target.name.text;
+        } else {
+            const key = unwrapTransparentExpression(target.argumentExpression);
+            if (!ts.isStringLiteralLike(key)) {
+                return "mutation through an unknown intrinsic globalThis property is unsupported";
+            }
+            name = key.text;
+        }
+        return name === "Boolean" || name === "Set"
+            ? `mutation of the standard-library ${name} binding is unsupported`
+            : undefined;
+    }
 
-        const key = unwrapTransparentExpression(target.argumentExpression);
-        return !ts.isStringLiteralLike(key) || key.text === "Set";
+    private isStandardLibraryValue(
+        target: ts.Expression,
+        declaration: ts.Declaration | undefined,
+        name: ProtectedStandardLibraryValue,
+    ): boolean {
+        if (!ts.isIdentifier(target) || target.text !== name) return false;
+
+        // A callable type or an interface augmentation does not identify a runtime binding.
+        if (declaration === undefined || !ts.isVariableDeclaration(declaration)) return false;
+        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== name) return false;
+
+        const file = declaration.getSourceFile();
+        return basename(file.fileName) === PROTECTED_STANDARD_LIBRARY_VALUES[name]
+            && this.m.ctx.isDefaultLibrarySourceFile(file);
     }
 
     private standardLibrarySetSignature(
         target: ts.Expression,
         symbol: ts.Symbol | undefined,
     ): ClassSignatureDto | undefined {
-        if (!ts.isIdentifier(target) || target.text !== "Set") return undefined;
+        if (!this.isStandardLibraryValue(target, symbol?.valueDeclaration, "Set")) return undefined;
 
-        // A constructor-shaped type (or a library interface augmentation) does
-        // not identify the runtime binding. Check the actual value declaration.
-        const declaration = symbol?.valueDeclaration;
-        if (declaration === undefined || !ts.isVariableDeclaration(declaration)) return undefined;
-        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== "Set") return undefined;
-
-        const file = declaration.getSourceFile();
-        const fileName = basename(file.fileName);
-        if (fileName !== SET_STANDARD_LIBRARY_FILE || !this.m.ctx.isDefaultLibrarySourceFile(file)) {
-            return undefined;
-        }
-
-        return { name: "Set", declaringFile: { projectName: "", fileName } };
+        return {
+            name: "Set",
+            declaringFile: { projectName: "", fileName: PROTECTED_STANDARD_LIBRARY_VALUES.Set },
+        };
     }
 
     /** ClassType for `new X(...)`; unrecognized ambient classes keep the %unk file. */
