@@ -330,6 +330,7 @@ export class ExprLowerer {
             return { _: "AwaitExpr", arg: this.lowerToImmediate(node.expression) };
         }
         if (ts.isDeleteExpression(node)) {
+            this.ensureSupportedSetMutation(node.expression);
             return { _: "DeleteExpr", arg: this.lowerExpr(node.expression) };
         }
         if (ts.isVoidExpression(node)) {
@@ -727,6 +728,7 @@ export class ExprLowerer {
 
     /** Assignment target. */
     lowerLValue(node: ts.Expression, laterExpression?: ts.Expression): LValueDto {
+        this.ensureSupportedSetMutation(node);
         if (ts.isIdentifier(node) && this.m.isUninitializedParameter(node)) {
             throwRuntimeError(this.m, "ReferenceError", `Cannot access '${node.text}' before initialization`);
         }
@@ -962,6 +964,12 @@ export class ExprLowerer {
             const rhs = this.lowerToImmediate(node.right);
             throwRuntimeError(this.m, "ReferenceError", `Cannot access '${targetNode.text}' before initialization`);
             return rhs;
+        }
+
+        if (opKind === ts.SyntaxKind.EqualsToken && this.isGlobalSetTarget(targetNode)) {
+            if (ts.isElementAccessExpression(targetNode)) this.lowerToImmediate(targetNode.argumentExpression);
+            this.lowerToImmediate(node.right);
+            throw new LoweringError("mutation of the standard-library Set binding is unsupported");
         }
 
         let target = this.lowerLValue(node.left, node.right);
@@ -2138,6 +2146,33 @@ export class ExprLowerer {
             return type.signature;
         }
         return UNKNOWN_CLASS_SIGNATURE;
+    }
+
+    private ensureSupportedSetMutation(target: ts.Expression): void {
+        if (this.isGlobalSetTarget(target)) {
+            throw new LoweringError("mutation of the standard-library Set binding is unsupported");
+        }
+    }
+
+    private isGlobalSetTarget(expression: ts.Expression): boolean {
+        const target = unwrapTransparentExpression(expression);
+        if (ts.isIdentifier(target)) {
+            return this.standardLibrarySetSignature(target, this.m.converter.symbolOf(target)) !== undefined;
+        }
+
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
+
+        const receiver = unwrapTransparentExpression(target.expression);
+        if (!ts.isIdentifier(receiver) || receiver.text !== "globalThis") return false;
+
+        // TypeScript represents the intrinsic global object as a symbol without a source declaration.
+        const globalObject = this.m.converter.symbolOf(receiver);
+        if (globalObject === undefined || (globalObject.declarations?.length ?? 0) !== 0) return false;
+
+        if (ts.isPropertyAccessExpression(target)) return target.name.text === "Set";
+
+        const key = unwrapTransparentExpression(target.argumentExpression);
+        return !ts.isStringLiteralLike(key) || key.text === "Set";
     }
 
     private standardLibrarySetSignature(

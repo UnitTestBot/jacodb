@@ -88,6 +88,44 @@ describe("Set constructor binding", () => {
         });
     });
 
+    it.each([
+        "Set = replacement()",
+        "globalThis.Set = replacement()",
+        'globalThis["Set"] = replacement()',
+        "globalThis[key] = replacement()",
+        'delete globalThis["Set"]',
+        "for (Set of replacements) {}",
+    ])("reports overwriting the native binding by %s as unsupported", (write) => {
+        const { file, diagnostics } = lower(`
+            export function mutate(replacement: () => SetConstructor, replacements: SetConstructor[], key: string) {
+                ${write};
+                return new Set<number>();
+            }
+        `);
+        const statements = methodByName(file, "mutate").body!.cfg.blocks.flatMap(block => block.stmts);
+        const unsupported = statements.some(stmt =>
+            stmt._ === "UnsupportedStmt" || (stmt._ === "AssignStmt" && stmt.right._ === "UnsupportedValue"),
+        );
+
+        expect(diagnostics.messages).toContainEqual(expect.stringContaining(
+            "mutation of the standard-library Set binding is unsupported",
+        ));
+        expect(unsupported).toBe(true);
+    });
+
+    it("allows writes to a shadowing Set parameter and to a local property named Set", () => {
+        const { diagnostics } = lower(`
+            export function shadow(Set: SetConstructor, other: SetConstructor) {
+                Set = other;
+                const globalThis = { Set };
+                globalThis.Set = other;
+                return new Set<number>();
+            }
+        `);
+
+        expect(diagnostics.messages).toEqual([]);
+    });
+
     it("retains native construction when the project augments only the Set interface", () => {
         const { file, diagnostics } = lower(`
             declare global { interface Set<T> { extraProperty?: T; } }
