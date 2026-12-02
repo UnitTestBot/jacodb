@@ -28,6 +28,7 @@
  *  - unresolved callees get a method signature with the UNKNOWN class.
  */
 
+import { basename } from "node:path";
 import * as ts from "typescript";
 import { isStrictMode } from "./strictMode";
 import {
@@ -70,6 +71,8 @@ import {
 import { syntaxKindName, unsupportedValue } from "./diagnostics";
 import { MethodContext } from "./methodBuilder";
 import { IteratorLowerer, throwRuntimeError } from "./iteratorLowering";
+
+const SET_STANDARD_LIBRARY_FILE = "lib.es2015.collection.d.ts";
 
 const RELATION_BY_SYNTAX: Partial<Record<ts.SyntaxKind, RelationOp>> = {
     [ts.SyntaxKind.EqualsEqualsToken]: "==",
@@ -1392,15 +1395,15 @@ export class ExprLowerer {
         }
 
         const target = unwrapTransparentExpression(node.expression);
-        const declarations = ts.isIdentifier(target)
-            ? this.m.converter.symbolOf(target)?.declarations
-            : undefined;
+        const constructorSymbol = ts.isIdentifier(target) ? this.m.converter.symbolOf(target) : undefined;
+        const declaredClass = this.standardLibrarySetSignature(target, constructorSymbol)
+            ?? this.classLikeSignatureOf(node.expression);
         // Keep the existing static lowering for built-in globals such as Date and Array.
         // Their symbols may also contain declarations from library augmentations.
-        const standardLibraryIdentifier = declarations?.some(
+        const standardLibraryIdentifier = constructorSymbol?.declarations?.some(
             (declaration) => this.m.ctx.isDefaultLibrarySourceFile(declaration.getSourceFile()),
         ) === true;
-        const staticConstructor = this.classLikeSignatureOf(node.expression) !== undefined || standardLibraryIdentifier;
+        const staticConstructor = declaredClass !== undefined || standardLibraryIdentifier;
 
         const inferredType = this.safeTypeOf(node);
         const lengthType = args.length === 1 ? this.safeTypeOf(args[0]) : undefined;
@@ -1426,7 +1429,7 @@ export class ExprLowerer {
         }
 
         const loweredArgs = this.lowerArguments(args);
-        const classType = staticConstructor ? this.newTargetClassType(node.expression) : inferredType;
+        const classType = staticConstructor ? this.newTargetClassType(node.expression, declaredClass) : inferredType;
         const temp = this.m.newTemp(classType);
         const allocation = constructorValue === undefined
             ? { _: "NewExpr" as const, classType }
@@ -2137,9 +2140,29 @@ export class ExprLowerer {
         return UNKNOWN_CLASS_SIGNATURE;
     }
 
-    /** ClassType for `new X(...)`; ambient classes get the %unk file (ArkAnalyzer convention). */
-    private newTargetClassType(callee: ts.Expression): ClassTypeDto {
-        const signature = this.classLikeSignatureOf(callee);
+    private standardLibrarySetSignature(
+        target: ts.Expression,
+        symbol: ts.Symbol | undefined,
+    ): ClassSignatureDto | undefined {
+        if (!ts.isIdentifier(target) || target.text !== "Set") return undefined;
+
+        // A constructor-shaped type (or a library interface augmentation) does
+        // not identify the runtime binding. Check the actual value declaration.
+        const declaration = symbol?.valueDeclaration;
+        if (declaration === undefined || !ts.isVariableDeclaration(declaration)) return undefined;
+        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== "Set") return undefined;
+
+        const file = declaration.getSourceFile();
+        const fileName = basename(file.fileName);
+        if (fileName !== SET_STANDARD_LIBRARY_FILE || !this.m.ctx.isDefaultLibrarySourceFile(file)) {
+            return undefined;
+        }
+
+        return { name: "Set", declaringFile: { projectName: "", fileName } };
+    }
+
+    /** ClassType for `new X(...)`; unrecognized ambient classes keep the %unk file. */
+    private newTargetClassType(callee: ts.Expression, signature: ClassSignatureDto | undefined): ClassTypeDto {
         if (signature !== undefined) {
             return { _: "ClassType", signature };
         }
