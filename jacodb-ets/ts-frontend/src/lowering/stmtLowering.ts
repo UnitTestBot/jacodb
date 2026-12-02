@@ -32,6 +32,7 @@ import { IteratorLowerer, throwRuntimeError } from "./iteratorLowering";
 import { unsupportedStmt } from "./diagnostics";
 import { ExprLowerer, LoweringError, arrayElementType, constant } from "./exprLowering";
 import { MethodContext } from "./methodBuilder";
+import { mutableCapturedLocals } from "./mutableCaptures";
 
 /** The lowered loop variable of a for-of/for-in statement. */
 interface LoopBinding {
@@ -66,6 +67,7 @@ export class StmtLowerer {
     private readonly finallyExceptionTargets: Label[] = [];
     private readonly catchScopes: CatchContext[] = [];
     private readonly unsupportedForwardFunctionCaptures = new Set<ts.Statement>();
+    private sharedCapturesPrepared = false;
     private pendingLabels: readonly string[] = [];
 
     constructor(
@@ -86,6 +88,11 @@ export class StmtLowerer {
     }
 
     lowerStatements(statements: readonly ts.Statement[]): void {
+        if (!this.sharedCapturesPrepared) {
+            this.sharedCapturesPrepared = true;
+            this.m.planSharedCaptures(mutableCapturedLocals(statements, this.m.converter));
+        }
+
         // Function declarations are hoisted in JavaScript, but lowering materializes
         // their captured values at the creation point: hoisting unconditionally would
         // snapshot captures BEFORE the captured variables are assigned. Hoist only the
@@ -763,7 +770,9 @@ export class StmtLowerer {
         if (ts.isIdentifier(initializer)) {
             const type = this.m.converter.typeOfNode(initializer);
             return {
-                target: this.m.moduleFieldForIdentifier(initializer) ?? this.m.localForIdentifier(initializer, type),
+                target: this.m.capturedRefForIdentifier(initializer)
+                    ?? this.m.moduleFieldForIdentifier(initializer)
+                    ?? this.m.localForIdentifier(initializer, type),
                 type,
             };
         }
@@ -1049,6 +1058,7 @@ export class StmtLowerer {
         if (decl.initializer !== undefined) {
             const value = this.expr.lowerExpr(decl.initializer);
             this.m.cfg.emit({ _: "AssignStmt", left: local, right: value });
+            if (local._ === "Local") this.m.initializeSharedCapture(decl, local);
         }
     }
 

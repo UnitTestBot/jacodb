@@ -35,6 +35,7 @@ import {
     ANONYMOUS_METHOD_PREFIX,
     ClassCategory,
     CONSTRUCTOR_NAME,
+    Modifier,
     PATTERN_PARAMETER_PREFIX,
 } from "../dto/constants";
 import { FieldDto } from "../dto/model";
@@ -67,7 +68,7 @@ import {
     StaticFieldRefDto,
     ValueDto,
 } from "../dto/values";
-import { syntaxKindName, unsupportedValue } from "./diagnostics";
+import { LoweringError, syntaxKindName, unsupportedStmt, unsupportedValue } from "./diagnostics";
 import { MethodContext } from "./methodBuilder";
 import { IteratorLowerer, throwRuntimeError } from "./iteratorLowering";
 
@@ -120,8 +121,10 @@ const COMPOUND_ASSIGN_BY_SYNTAX: Partial<Record<ts.SyntaxKind, BinaryOp>> = {
     [ts.SyntaxKind.QuestionQuestionEqualsToken]: "??",
 };
 
-/** Thrown internally for constructs the current milestone cannot lower; callers degrade to Raw*. */
-export class LoweringError extends Error {}
+export { LoweringError } from "./diagnostics";
+
+type LiftedFunction = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
+    | ts.GetAccessorDeclaration | ts.MethodDeclaration;
 
 /** Lowers the body of a nested function (closure / object-literal method) into a fresh MethodContext. */
 export type FunctionBodyLowerer = (
@@ -1752,7 +1755,7 @@ export class ExprLowerer {
         return this.lowerClosure(node);
     }
 
-    private lowerClosure(node: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.GetAccessorDeclaration): LocalDto {
+    private lowerClosure(node: LiftedFunction): LocalDto {
         if (this.lowerFunctionBody === undefined) {
             throw new LoweringError("closure in a context without a body lowerer");
         }
@@ -1773,7 +1776,9 @@ export class ExprLowerer {
         const { parameters, prologueParams } = buildParameters(this.m.ctx, node);
         const returnType = returnTypeOf(this.m.ctx, node);
         const baseSignature: MethodSignatureDto = { declaringClass, name, parameters, returnType };
-        const capturedIdentifiers = collectCapturedIdentifiers(node, this.m.checker);
+        const objectMethod = ts.isMethodDeclaration(node);
+        const unsupportedBody = objectMethod ? unsupportedObjectMethodBody(node, this.m.checker) : undefined;
+        const capturedIdentifiers = unsupportedBody === undefined ? collectCapturedIdentifiers(node, this.m.checker) : [];
         const capturesUninitializedParameter = capturedIdentifiers.some((identifier) =>
             this.m.isUninitializedParameter(identifier),
         );
@@ -1793,7 +1798,9 @@ export class ExprLowerer {
         let environment:
             | { name: string; type: Extract<TypeDto, { _: "LexicalEnvType" }> }
             | undefined;
-        if (captures.length > 0 || lexicalThis !== undefined) {
+        // Every evaluation of a method definition creates a function, even
+        // when there are no captured values to put in its environment.
+        if (objectMethod || captures.length > 0 || lexicalThis !== undefined) {
             const capturedLocals = captures.map((capture) => ({
                 name: capture.outerLocal.name,
                 type: capture.outerLocal.type,
@@ -1825,18 +1832,24 @@ export class ExprLowerer {
             name,
             ts.isArrowFunction(node) && this.m.isStaticMethod,
         );
-        this.lowerFunctionBody(closureContext, node.body, (afterParameter) => {
-            if (environment === undefined) {
-                closureContext.emitPrologue(prologueParams, afterParameter);
-            } else {
-                closureContext.emitClosurePrologue(
-                    environment.name, environment.type, captures, prologueParams, afterParameter, lexicalThis,
-                );
-            }
-        });
+        if (unsupportedBody !== undefined) {
+            this.m.diagnostics.warn(node, unsupportedBody);
+            closureContext.withOrigin(node, () => closureContext.cfg.emit(unsupportedStmt(node)));
+        } else {
+            this.lowerFunctionBody(closureContext, node.body, (afterParameter) => {
+                if (environment === undefined) {
+                    closureContext.emitPrologue(prologueParams, afterParameter);
+                } else {
+                    closureContext.emitClosurePrologue(
+                        environment.name, environment.type, captures, prologueParams, afterParameter, lexicalThis,
+                    );
+                }
+            });
+        }
+        const modifiers = modifiersOf(node) | (objectMethod ? Modifier.OBJECT_LITERAL_METHOD : 0);
         registry.methods.push({
             signature,
-            modifiers: modifiersOf(node),
+            modifiers,
             decorators: [],
             isStrictMode: isStrictMode(node),
             body: closureContext.build(),
@@ -1853,11 +1866,6 @@ export class ExprLowerer {
         if (this.lowerFunctionBody === undefined) {
             throw new LoweringError("object literal in a context without a body lowerer");
         }
-        const hasUnmaterializedMethod = node.properties.some(ts.isMethodDeclaration);
-        if (hasUnmaterializedMethod) {
-            throw new LoweringError("object literal method needs a per-evaluation callable own property");
-        }
-
         const registry = this.m.ctx.anonymous;
         const name = `${ANONYMOUS_CLASS_PREFIX}${registry.nextClassId++}$${this.m.methodName}`;
         const signature: ClassSignatureDto = {
@@ -1905,12 +1913,16 @@ export class ExprLowerer {
                     excludedKeys: [],
                     throwOnNullishSource: false,
                 });
-            } else if (ts.isGetAccessorDeclaration(property)) {
+            } else if (ts.isGetAccessorDeclaration(property) || ts.isMethodDeclaration(property)) {
                 const key = ts.isComputedPropertyName(property.name)
                     ? this.lowerPropertyKey(property.name.expression)
                     : constant(memberName(property.name), STRING_TYPE);
-                const getter = this.lowerClosure(property);
-                this.m.cfg.emit({ _: "DefineAccessorStmt", target: temp, key, getter });
+                const callable = this.lowerClosure(property);
+                if (ts.isMethodDeclaration(property)) {
+                    this.m.cfg.emit({ _: "DefineDataPropertyStmt", target: temp, key, value: callable });
+                } else {
+                    this.m.cfg.emit({ _: "DefineAccessorStmt", target: temp, key, getter: callable });
+                }
             } else {
                 // Setters remain separately unsupported.
                 throw new LoweringError(`object literal member: ${syntaxKindName(property.kind)}`);
@@ -2257,6 +2269,55 @@ function numericConstantText(node: ts.NumericLiteral): string {
     return Number.isFinite(Number(node.text)) ? node.text : node.getText();
 }
 
+function unsupportedObjectMethodBody(
+    method: ts.MethodDeclaration,
+    checker: ts.TypeChecker,
+): string | undefined {
+    if (method.asteriskToken !== undefined) return "object literal generator method calls are not represented in EtsIR";
+
+    const pending: ts.Node[] = [...method.parameters];
+    if (method.body !== undefined) pending.push(method.body);
+    while (pending.length > 0) {
+        const node = pending.pop()!;
+        if (ts.isTypeNode(node)) continue;
+        if (node.kind === ts.SyntaxKind.SuperKeyword) {
+            return "object literal method requires [[HomeObject]] for super";
+        }
+        if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword) {
+            return "object literal method new.target is not represented in EtsIR";
+        }
+        if (ts.isIdentifier(node) && node.text === "arguments") {
+            const parent = node.parent;
+            const propertyName = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent))
+                && parent.name === node;
+            if (!propertyName && checker.getSymbolAtLocation(node)?.declarations === undefined) {
+                return "object literal method arguments object is not represented in EtsIR";
+            }
+        }
+
+        // Arrows inherit these bindings from the method. Other functions have
+        // independent bodies, but their computed keys run in this lexical scope.
+        if (ts.isFunctionLike(node) && !ts.isArrowFunction(node)) {
+            const name = node.name;
+            if (name !== undefined && ts.isComputedPropertyName(name)) pending.push(name.expression);
+            continue;
+        }
+        if (ts.isClassLike(node)) {
+            for (const clause of node.heritageClauses ?? []) {
+                for (const type of clause.types) pending.push(type.expression);
+            }
+            for (const member of node.members) {
+                const name = member.name;
+                if (name !== undefined && ts.isComputedPropertyName(name)) pending.push(name.expression);
+            }
+            continue;
+        }
+
+        ts.forEachChild(node, (child) => { pending.push(child); });
+    }
+    return undefined;
+}
+
 /** Nested arrows share the receiver; ordinary functions and class members introduce their own. */
 function usesLexicalThis(arrow: ts.ArrowFunction): boolean {
     let found = false;
@@ -2446,7 +2507,7 @@ function sameBinding(
  * are excluded.
  */
 function collectCapturedIdentifiers(
-    closure: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.GetAccessorDeclaration,
+    closure: LiftedFunction,
     checker: ts.TypeChecker,
 ): ts.Identifier[] {
     if (closure.body === undefined) return [];

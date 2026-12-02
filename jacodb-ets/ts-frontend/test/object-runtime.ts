@@ -1,3 +1,4 @@
+import { Modifier } from "../src/dto/constants";
 import { EtsFileDto, MethodDto } from "../src/dto/model";
 import { LexicalEnvTypeDto } from "../src/dto/types";
 import { ClosureFieldRefDto } from "../src/dto/values";
@@ -28,6 +29,11 @@ export function executeObjectIr(file: EtsFileDto, name: string, args: unknown[] 
         const locals = new Map<string, unknown>();
         const environment = (type: LexicalEnvTypeDto): object => {
             const slots = new Set(type.closures.map((capture) => capture.name));
+            const capturedEnvironments = new Map(
+                type.closures
+                    .filter((capture) => capture.type._ === "LexicalEnvType")
+                    .map((capture) => [capture.name, locals.get(capture.name)]),
+            );
             const checkSlot = (key: PropertyKey): string => {
                 const name = String(key);
                 if (!slots.has(name)) throw new Error(`undeclared test capture ${name}`);
@@ -35,9 +41,14 @@ export function executeObjectIr(file: EtsFileDto, name: string, args: unknown[] 
             };
 
             return new Proxy({}, {
-                get: (_target, key) => locals.get(checkSlot(key)),
+                get: (_target, key) => {
+                    const name = checkSlot(key);
+                    return capturedEnvironments.has(name) ? capturedEnvironments.get(name) : locals.get(name);
+                },
                 set: (_target, key, value) => {
-                    locals.set(checkSlot(key), value);
+                    const name = checkSlot(key);
+                    const storage = capturedEnvironments.has(name) ? capturedEnvironments : locals;
+                    storage.set(name, value);
                     return true;
                 },
             });
@@ -59,6 +70,10 @@ export function executeObjectIr(file: EtsFileDto, name: string, args: unknown[] 
         const read = (value: any): any => {
             switch (value._) {
                 case "Local": {
+                    if (!locals.has(value.name) && value.type._ === "LexicalEnvType") {
+                        return Object.fromEntries(value.type.closures.map((capture: { name: string }) =>
+                            [capture.name, locals.get(capture.name)]));
+                    }
                     if (!locals.has(value.name) && value.type._ === "FunctionType") {
                         const lifted = lookup(value.type.signature);
                         const environmentType = lifted.signature.parameters[0]?.type;
@@ -66,10 +81,12 @@ export function executeObjectIr(file: EtsFileDto, name: string, args: unknown[] 
                             ? environment(environmentType)
                             : undefined;
 
-                        locals.set(value.name, function (this: unknown, ...callArgs: unknown[]) {
+                        const callable = function (this: unknown, ...callArgs: unknown[]) {
                             const supplied = lexicalEnvironment === undefined ? callArgs : [lexicalEnvironment, ...callArgs];
                             return invoke(lifted, supplied, this);
-                        });
+                        };
+                        if ((lifted.modifiers & Modifier.OBJECT_LITERAL_METHOD) !== 0) return callable;
+                        locals.set(value.name, callable);
                     }
                     return locals.get(value.name);
                 }

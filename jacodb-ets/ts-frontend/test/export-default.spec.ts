@@ -68,7 +68,7 @@ describe("export default expressions", () => {
         expect(oracle).toBe("true");
     });
 
-    it("marks an object-method default export unsupported while preserving export metadata", () => {
+    it("initializes a default-exported object with its method as an own property", () => {
         const source = `export default ({ read() { return this; } });`;
         const { file, diagnostics } = lower(source);
         const stmts = defaultMethod(file).body!.cfg.blocks.flatMap((block) => block.stmts);
@@ -78,12 +78,11 @@ describe("export default expressions", () => {
             left: expect.objectContaining({ _: "StaticFieldRef", field: expect.objectContaining({ name: "default" }) }),
         }));
         expect(stmts).toContainEqual(expect.objectContaining({
-            _: "AssignStmt",
-            right: expect.objectContaining({ _: "UnsupportedValue" }),
+            _: "DefineDataPropertyStmt",
+            key: expect.objectContaining({ _: "Constant", value: "read" }),
+            value: expect.objectContaining({ _: "Local", type: expect.objectContaining({ _: "FunctionType" }) }),
         }));
-        expect(diagnostics.messages).toEqual(expect.arrayContaining([
-            expect.stringContaining("object literal method needs a per-evaluation callable own property"),
-        ]));
+        expect(diagnostics.messages).toEqual([]);
         expect(file.exportInfos).toContainEqual(expect.objectContaining({ exportName: "default" }));
 
         const moduleUrl = `data:text/javascript,${encodeURIComponent(source)}`;

@@ -18,13 +18,13 @@ import * as ts from "typescript";
 import { DEFAULT_ARK_CLASS_NAME, FORBIDDEN_LOCAL_PREFIX, TEMP_LOCAL_PREFIX } from "../dto/constants";
 import { BodyDto, ClassDto, LocalDeclDto, MethodDto, SourceSpanDto } from "../dto/model";
 import { ClassSignatureDto, FieldSignatureDto, FileSignatureDto } from "../dto/signatures";
-import { ClassTypeDto, LexicalEnvTypeDto, TypeDto, UNKNOWN_TYPE } from "../dto/types";
+import { ClassTypeDto, LexicalEnvTypeDto, TypeDto, UNKNOWN_TYPE, VOID_TYPE } from "../dto/types";
 import { ClosureFieldRefDto, LocalDto, StaticFieldRefDto, ValueDto } from "../dto/values";
 import { TypeConverter } from "../types/convert";
 import { scopeFunctionImplementation, scopeFunctionType } from "./astUtils";
 import type { BuiltParameters } from "./astUtils";
 import { CfgBuilder } from "./cfg";
-import { Diagnostics, syntaxKindName } from "./diagnostics";
+import { Diagnostics, LoweringError, syntaxKindName } from "./diagnostics";
 
 /**
  * Registry for anonymous methods (`%AM<n>$<method>`, closures) and anonymous
@@ -71,6 +71,7 @@ export class MethodContext {
     private readonly locals = new Map<string, LocalDto>();
     private readonly symbolLocals = new Map<ts.Symbol, LocalDto>();
     private readonly capturedRefs = new Map<ts.Symbol, ClosureFieldRefDto>();
+    private readonly sharedCaptures = new Set<ts.Symbol>();
     private readonly localNameCounters = new Map<string, number>();
     private tempCount = 0;
     private closureEnvCount = 0;
@@ -193,10 +194,44 @@ export class MethodContext {
         return field === undefined ? undefined : { _: "StaticFieldRef", field };
     }
 
-    /** Captured slot used directly for both reads and writes in a lifted function. */
+    planSharedCaptures(symbols: readonly ts.Symbol[]): void {
+        for (const symbol of symbols) this.sharedCaptures.add(symbol);
+    }
+
+    initializeSharedCapture(declaration: ts.VariableDeclaration, local: LocalDto): void {
+        if (!ts.isIdentifier(declaration.name)) return;
+        const symbol = this.symbolForIdentifier(declaration.name);
+        if (symbol === undefined || !this.sharedCaptures.has(symbol)) return;
+
+        const type: LexicalEnvTypeDto = {
+            _: "LexicalEnvType",
+            method: { declaringClass: this.declaringClass, name: this.methodName, parameters: [], returnType: VOID_TYPE },
+            closures: [{ name: local.name, type: local.type }],
+        };
+        const holder = this.newClosureEnvironment(type);
+        const fresh = this.newClosureEnvironment(type);
+
+        // Reading the unassigned environment materializes a fresh cell; the local
+        // holding its reference is reused until this declaration executes again.
+        this.cfg.withOrigin(undefined, () => this.cfg.emit({ _: "AssignStmt", left: holder, right: fresh }));
+        this.capturedRefs.set(symbol, {
+            _: "ClosureFieldRef",
+            base: { name: holder.name, type },
+            fieldName: local.name,
+            type: local.type,
+        });
+    }
+
+    /** Captured slots handle reads and writes in both the declaring and lifted methods. */
     capturedRefForIdentifier(node: ts.Identifier): ClosureFieldRefDto | undefined {
         const symbol = this.symbolForIdentifier(node);
-        return symbol === undefined ? undefined : this.capturedRefs.get(symbol);
+        if (symbol === undefined) return undefined;
+
+        const captured = this.capturedRefs.get(symbol);
+        if (captured === undefined && this.sharedCaptures.has(symbol)) {
+            throw new LoweringError(`mutable capture of '${node.text}' requires an initialized block-local binding`);
+        }
+        return captured;
     }
 
     /** Preserve the original lexical-environment reference for a transitive capture. */
