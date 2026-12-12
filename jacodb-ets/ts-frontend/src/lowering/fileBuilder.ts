@@ -44,6 +44,7 @@ import { ClassSignatureDto, FileSignatureDto, NamespaceSignatureDto } from "../d
 import { VOID_TYPE } from "../dto/types";
 import { TypeConverter } from "../types/convert";
 import { classValueDeclarationOf, exportAssignmentSupport, modifiersOf, scopeFunctionImplementation, scopeFunctionType, unsupportedClassDeclarationReason } from "./astUtils";
+import { commonJsBindings } from "./commonJs";
 import { ClassBuilder } from "./classBuilder";
 import { Diagnostics } from "./diagnostics";
 import { AnonymousRegistry, LoweringContext, MethodContext } from "./methodBuilder";
@@ -98,6 +99,7 @@ export function buildEtsFile(
         diagnostics,
         anonymous,
         moduleFields: new Map(),
+        commonJsBindings: commonJsBindings(sourceFile, program),
     };
 
     const builder = new FileBuilder(ctx, fileSignature);

@@ -1204,6 +1204,20 @@ export class ExprLowerer {
         }
 
         if (ts.isIdentifier(callee)) {
+            const bindings = this.m.ctx.commonJsBindings;
+            const symbol = bindings.size > 0 ? this.m.checker.getSymbolAtLocation(callee) : undefined;
+            const owner = symbol && bindings.get(symbol);
+            if (owner === null) {
+                throw new LoweringError("unverified CommonJS import-equals binding");
+            }
+            if (owner !== undefined) {
+                return {
+                    _: "StaticCallExpr",
+                    method: this.methodSignatureForCall(node, "%exports", owner),
+                    args: this.lowerCallArguments(node),
+                };
+            }
+
             const resolved = this.resolveCalleeDeclaration(node);
             if (resolved === undefined && !isDeclaredLocalValue(this.m, callee)) {
                 // Fully unresolved global callee — static call with the UNKNOWN class.
