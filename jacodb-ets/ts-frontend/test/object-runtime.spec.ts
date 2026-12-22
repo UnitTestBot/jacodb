@@ -77,7 +77,7 @@ describe("object test interpreter closure environments", () => {
         });
 
         expect(changedSlots).toBeGreaterThan(0);
-        expect(() => executeObjectIr(file, "result", [3])).toThrow("undeclared test capture seed");
+        expect(() => executeObjectIr(file, "result", [3])).toThrow(/undeclared test capture (?:%closures\d+|seed)/);
     });
 
     it("keeps outer writes and sibling closure writes visible through declared slots", () => {

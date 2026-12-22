@@ -31,7 +31,8 @@ enum class EtsModifier(val value: Int, val string: String) {
     READONLY(value = 1 shl 11, string = "readonly"),
     OUT(value = 1 shl 12, string = "out"),
     OVERRIDE(value = 1 shl 13, string = "override"),
-    DECLARE(value = 1 shl 14, string = "declare");
+    DECLARE(value = 1 shl 14, string = "declare"),
+    OBJECT_LITERAL_METHOD(value = 1 shl 15, string = "object-literal-method"),
 }
 
 interface WithModifiers {

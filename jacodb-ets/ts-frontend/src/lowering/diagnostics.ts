@@ -68,6 +68,9 @@ export function syntaxKindName(kind: ts.SyntaxKind): string {
     return SYNTAX_KIND_NAMES[kind] ?? ts.SyntaxKind[kind] ?? String(kind);
 }
 
+/** Signals that a source construct must fall back to an unsupported IR node. */
+export class LoweringError extends Error {}
+
 function snippet(node: ts.Node): string {
     try {
         return node.getText().slice(0, 200);
