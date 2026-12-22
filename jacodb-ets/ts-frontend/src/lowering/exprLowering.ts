@@ -87,8 +87,13 @@ import { IteratorLowerer, throwRuntimeError } from "./iteratorLowering";
 const PROTECTED_STANDARD_LIBRARY_VALUES = {
     Boolean: "lib.es5.d.ts",
     Set: "lib.es2015.collection.d.ts",
+    Symbol: "lib.es2015.symbol.d.ts",
 } as const;
 type ProtectedStandardLibraryValue = keyof typeof PROTECTED_STANDARD_LIBRARY_VALUES;
+
+function isProtectedStandardLibraryValue(name: string): name is ProtectedStandardLibraryValue {
+    return Object.prototype.hasOwnProperty.call(PROTECTED_STANDARD_LIBRARY_VALUES, name);
+}
 
 const REFLECTIVE_GLOBAL_MUTATIONS = {
     Object: new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]),
@@ -1297,6 +1302,17 @@ export class ExprLowerer {
             }
 
             const receiver = this.snapshotToLocal(callee.expression);
+            if (node.arguments.length === 0 && this.isStandardIteratorKey(callee.argumentExpression)) {
+                this.ensureSupportedClassMemberLookup(callee);
+                return {
+                    _: "InstanceCallExpr",
+                    instance: receiver,
+                    method: this.methodSignatureForCall(node, "Symbol.iterator", UNKNOWN_CLASS_SIGNATURE),
+                    args: [],
+                    wellKnownSymbol: "iterator",
+                };
+            }
+
             const key = this.propertyAccessKey(this.lowerToImmediate(callee.argumentExpression), receiver);
             this.ensureSupportedClassMemberLookup(callee);
             const ptr = this.materialize({
@@ -1337,6 +1353,20 @@ export class ExprLowerer {
         const value = args[0] ?? constant("undefined", UNDEFINED_TYPE);
         const negated = this.materialize({ _: "UnopExpr", op: "!", arg: value }, BOOLEAN_TYPE);
         return { _: "UnopExpr", op: "!", arg: negated };
+    }
+
+    private isStandardIteratorKey(expression: ts.Expression): boolean {
+        const key = unwrapTransparentExpression(expression);
+        if (!ts.isPropertyAccessExpression(key) || key.questionDotToken !== undefined) return false;
+        if (!ts.isIdentifier(key.expression) || key.expression.text !== "Symbol" || key.name.text !== "iterator") {
+            return false;
+        }
+
+        const propertyDeclarations = this.m.converter.symbolOf(key.name)?.declarations ?? [];
+        return this.defaultLibraryGlobalStatus(key.expression) === true && propertyDeclarations.length > 0
+            && propertyDeclarations.every((declaration) =>
+                this.m.ctx.isDefaultLibrarySourceFile(declaration.getSourceFile()),
+            );
     }
 
     private lowerCallArguments(node: ts.CallExpression): ValueDto[] {
@@ -2270,7 +2300,7 @@ export class ExprLowerer {
         const target = unwrapTransparentExpression(expression);
         if (ts.isIdentifier(target)) {
             const name = target.text;
-            if (name !== "Boolean" && name !== "Set") return undefined;
+            if (!isProtectedStandardLibraryValue(name)) return undefined;
 
             const declaration = this.m.converter.symbolOf(target)?.valueDeclaration;
             if (this.isStandardLibraryValue(target, declaration, name)) {
@@ -2293,7 +2323,7 @@ export class ExprLowerer {
             }
             name = key.text;
         }
-        return name === "Boolean" || name === "Set"
+        return isProtectedStandardLibraryValue(name)
             ? `mutation of the standard-library ${name} binding is unsupported`
             : undefined;
     }
