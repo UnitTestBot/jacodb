@@ -27,6 +27,8 @@ interface EtsClass : Base {
     val ctor: EtsMethod
     val category: EtsClassCategory
     val superClass: EtsClassSignature?
+    val superClassType: EtsClassType?
+        get() = null
     val implementedInterfaces: List<EtsClassSignature>
 
     val declaringFile: EtsFile?
@@ -46,6 +48,7 @@ class EtsClassImpl(
     override val typeParameters: List<EtsType> = emptyList(),
     override val modifiers: EtsModifiers = EtsModifiers.EMPTY,
     override val decorators: List<EtsDecorator> = emptyList(),
+    override val superClassType: EtsClassType? = null,
 ) : EtsClass {
     init {
         fields.forEach { (it as EtsFieldImpl).declaringClass = this }

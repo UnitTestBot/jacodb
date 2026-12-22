@@ -48,6 +48,12 @@ import { StmtLowerer, ensureSupportedBindingPattern } from "./stmtLowering";
 
 type ClassMemberDecl = ts.MethodDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration;
 
+interface SuperClassInfo {
+    signature: ClassSignatureDto;
+    type?: ClassTypeDto;
+    constructorDecl?: ts.ConstructorDeclaration;
+}
+
 export class ClassBuilder {
     constructor(private readonly ctx: LoweringContext) {}
 
@@ -170,6 +176,9 @@ export class ClassBuilder {
             fields,
             methods,
         };
+        if (superClass?.type !== undefined) {
+            result.superClassType = superClass.type;
+        }
         const typeParameters = this.ctx.converter.convertTypeParameters(decl.typeParameters);
         if (typeParameters !== undefined) {
             result.typeParameters = typeParameters;
@@ -371,11 +380,12 @@ export class ClassBuilder {
         const name = nameOverride ?? key.name;
         const { parameters, prologueParams } = buildParameters(this.ctx, decl);
         const returnType = returnTypeOf(this.ctx, decl);
+        const isAccessor = ts.isGetAccessorDeclaration(decl) || ts.isSetAccessorDeclaration(decl);
 
         const method: MethodDto = {
             isStrictMode: isStrictMode(decl),
             signature: { declaringClass, ...key, name, parameters, returnType },
-            modifiers: modifiersOf(decl),
+            modifiers: modifiersOf(decl) | (isAccessor ? Modifier.ACCESSOR : 0),
             decorators: decoratorsOf(decl),
         };
         const typeParameters = this.ctx.converter.convertTypeParameters(decl.typeParameters);
@@ -596,7 +606,7 @@ export class ClassBuilder {
     private superClassInfo(
         decl: ts.ClassLikeDeclaration,
         visitedClasses: Set<ts.ClassDeclaration> = new Set(),
-    ): { signature: ClassSignatureDto; constructorDecl?: ts.ConstructorDeclaration } | undefined {
+    ): SuperClassInfo | undefined {
         const extended = decl.heritageClauses
             ?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
             ?.types[0];
@@ -612,6 +622,15 @@ export class ClassBuilder {
                 name: extended.expression.getText(),
                 declaringFile: UNKNOWN_FILE_SIGNATURE,
             };
+        const knownSourceBase = classDeclaration !== undefined && !classDeclaration.getSourceFile().isDeclarationFile
+            && signature.declaringFile.fileName !== UNKNOWN_FILE_SIGNATURE.fileName;
+        const type: ClassTypeDto | undefined = knownSourceBase
+            ? {
+                _: "ClassType",
+                signature,
+                typeParameters: extended.typeArguments?.map((arg) => this.ctx.converter.convertTypeNode(arg)),
+            }
+            : undefined;
         const ownConstructor = classDeclaration?.members.find(
             (member): member is ts.ConstructorDeclaration => ts.isConstructorDeclaration(member) && member.body !== undefined,
         ) ?? classDeclaration?.members.find(ts.isConstructorDeclaration);
@@ -626,7 +645,7 @@ export class ClassBuilder {
             constructorDecl = this.superClassInfo(classDeclaration, visitedClasses)?.constructorDecl;
         }
 
-        return constructorDecl === undefined ? { signature } : { signature, constructorDecl };
+        return { signature, type, constructorDecl };
     }
 
     private emitInstInitCall(m: MethodContext, declaringClass: ClassSignatureDto): void {

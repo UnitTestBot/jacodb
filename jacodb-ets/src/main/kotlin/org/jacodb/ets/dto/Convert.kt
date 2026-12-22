@@ -673,7 +673,12 @@ class EtsMethodBuilder(
 
 fun ClassDto.toEtsClass(enclosingFileName: String = signature.declaringFileName): EtsClass {
     val signature = signature.toEtsClassSignature()
-    val superClassSignature = superClassName?.takeIf { it != "" }?.let { name ->
+    val typedSuperClass = superClassType?.let { type ->
+        val convertedType = type.toEtsType()
+        require(convertedType is EtsClassType) { "Invalid superclass type for $signature: $convertedType" }
+        convertedType
+    }
+    val superClassSignature = typedSuperClass?.signature ?: superClassName?.takeIf { it != "" }?.let { name ->
         EtsClassSignature(
             name = name,
             file = EtsFileSignature.UNKNOWN,
@@ -698,6 +703,7 @@ fun ClassDto.toEtsClass(enclosingFileName: String = signature.declaringFileName)
         methods = methods,
         category = category,
         superClass = superClassSignature,
+        superClassType = typedSuperClass,
         implementedInterfaces = implementedInterfaces,
         typeParameters = typeParameters,
         modifiers = modifiers,

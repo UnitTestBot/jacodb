@@ -94,6 +94,7 @@ import org.jacodb.ets.model.EtsLocal
 import org.jacodb.ets.model.EtsNewArrayExpr
 import org.jacodb.ets.model.EtsNewExpr
 import org.jacodb.ets.model.EtsNumberConstant
+import org.jacodb.ets.model.EtsNumberType
 import org.jacodb.ets.model.EtsPropertyRef
 import org.jacodb.ets.model.EtsPtrCallExpr
 import org.jacodb.ets.model.EtsRawEntity
@@ -589,6 +590,20 @@ class EtsTsFrontendTest {
 
         assertTrue(defaultClass.fields.none { it.signature.name == "default" })
         assertTrue(stmts.any { it is RawStmtDto && it.kind == "UnsupportedStmt" })
+    }
+
+    @Test
+    fun `parameterized superclass identity survives JSON conversion`() {
+        val dto = runFrontend("class Base<T> {} export class Derived extends Base<number> {}")
+        val serialized = Json { serializersModule = dtoModule }.encodeToString(dto)
+        val classes = EtsFileDto.loadFromJson(serialized).toEtsFile().classes
+        val base = classes.single { it.name == "Base" }
+        val derived = classes.single { it.name == "Derived" }
+        val superclass = requireNotNull(derived.superClassType)
+
+        assertEquals(expected = base.signature, actual = superclass.signature)
+        assertEquals(expected = listOf(EtsNumberType), actual = superclass.typeParameters)
+        assertEquals(expected = base.signature, actual = derived.superClass)
     }
 
     @Test

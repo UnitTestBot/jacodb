@@ -67,6 +67,7 @@ data class ClassDto(
     val implementedInterfaceNames: List<String>,
     val fields: List<FieldDto>,
     val methods: List<MethodDto>,
+    val superClassType: TypeDto? = null,
 )
 
 @Serializable

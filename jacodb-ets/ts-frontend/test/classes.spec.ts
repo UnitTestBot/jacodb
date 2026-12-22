@@ -41,6 +41,46 @@ function expectUnsupportedLifecycle(clazz: ClassDto): void {
 }
 
 describe("class lowering", () => {
+    it("preserves the declaring class and type arguments of an aliased superclass", () => {
+        const { file, diagnostics } = lowerProject({
+            "/base.ts": "export class Base<T> { declare value: T; }",
+            "/barrel.ts": "export { Base as Alias } from './base';",
+            "/derived.ts": `
+                import { Alias } from "./barrel";
+                export class Derived<V> extends Alias<[V, number]> {}
+            `,
+        }, "/derived.ts");
+        const derived = classByName(file, "Derived");
+
+        expect(diagnostics.messages).toEqual([]);
+        expect(derived.superClassType).toMatchObject({
+            _: "ClassType",
+            signature: { name: "Base", declaringFile: { projectName: "proj", fileName: "/base.ts" } },
+            typeParameters: [{ _: "TupleType", types: [{ _: "GenericType", name: "V" }, { _: "NumberType" }] }],
+        });
+    });
+
+    it("distinguishes declared accessors from ordinary methods", () => {
+        const { file } = lower(`
+            class Example {
+                get value(): number { return 1; }
+                set value(next: number) {}
+                ordinary(): number { return 2; }
+            }
+        `);
+
+        const clazz = classByName(file, "Example");
+        const accessors = clazz.methods.filter((method) => (method.modifiers & Modifier.ACCESSOR) !== 0);
+
+        expect(accessors.map((method) => ({
+            name: method.signature.name,
+            parameterCount: method.signature.parameters.length,
+        }))).toEqual([
+            { name: "value", parameterCount: 0 },
+            { name: "value", parameterCount: 1 },
+        ]);
+    });
+
     it("keeps computed class definition and lifecycle raw while retaining body declarations", () => {
         const { file, diagnostics } = lower(`
             let evaluations = 0;

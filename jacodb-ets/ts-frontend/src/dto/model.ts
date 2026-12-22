@@ -28,7 +28,7 @@ import {
     FileSignatureDto,
 } from "./signatures";
 import { StmtDto } from "./stmts";
-import { LexicalEnvTypeDefinitionDto, TypeDto } from "./types";
+import { ClassTypeDto, LexicalEnvTypeDefinitionDto, TypeDto } from "./types";
 
 export interface EtsFileDto {
     signature: FileSignatureDto;
@@ -53,6 +53,8 @@ export interface ClassDto {
     category?: ClassCategoryValue; // Kotlin default: 0 (CLASS)
     typeParameters?: TypeDto[]; // Kotlin default: null
     superClassName: string | null; // required by Kotlin (nullable, no default); "" means "no superclass"
+    /** Exact source superclass and its type arguments when the heritage declaration resolves. */
+    superClassType?: ClassTypeDto;
     implementedInterfaceNames: string[];
     fields: FieldDto[];
     methods: MethodDto[];
