@@ -860,6 +860,7 @@ data class EtsInstanceCallExpr(
     override val type: EtsType,
     val wellKnownSymbol: EtsWellKnownSymbol? = null,
     val isSuperCall: Boolean = false,
+    val forwardRestArguments: Boolean = false,
 ) : EtsCallExpr, CommonInstanceCallExpr {
     override fun toString(): String {
         return "call ${instance}.${callee.name}(${args.joinToString()})"

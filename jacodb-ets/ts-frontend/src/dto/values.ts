@@ -233,6 +233,8 @@ export interface InstanceCallExprDto {
     args: ValueDto[];
     /** Explicit `super.m()` dispatch keeps the declaring superclass independent of the receiver's runtime class. */
     isSuperCall?: boolean;
+    /** A synthetic derived constructor forwards the packed rest parameter received by its frame. */
+    forwardRestArguments?: boolean;
     /** Intrinsic key identity, not a property whose string name happens to mention Symbol. */
     wellKnownSymbol?: "iterator";
 }

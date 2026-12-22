@@ -324,6 +324,7 @@ data class InstanceCallExprDto(
     override val args: List<ValueDto>,
     val isSuperCall: Boolean = false,
     val wellKnownSymbol: String? = null,
+    val forwardRestArguments: Boolean = false,
 ) : CallExprDto
 
 @Serializable
