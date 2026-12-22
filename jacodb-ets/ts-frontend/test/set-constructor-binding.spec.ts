@@ -107,9 +107,10 @@ describe("Set constructor binding", () => {
             stmt._ === "UnsupportedStmt" || (stmt._ === "AssignStmt" && stmt.right._ === "UnsupportedValue"),
         );
 
-        expect(diagnostics.messages).toContainEqual(expect.stringContaining(
-            "mutation of the standard-library Set binding is unsupported",
-        ));
+        const reason = write.includes("[key]")
+            ? "mutation through an unknown intrinsic globalThis property is unsupported"
+            : "mutation of the standard-library Set binding is unsupported";
+        expect(diagnostics.messages).toContainEqual(expect.stringContaining(reason));
         expect(unsupported).toBe(true);
     });
 
