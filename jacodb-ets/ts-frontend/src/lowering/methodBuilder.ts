@@ -23,6 +23,7 @@ import { ClosureFieldRefDto, LocalDto, StaticFieldRefDto, ValueDto } from "../dt
 import { TypeConverter } from "../types/convert";
 import { scopeFunctionImplementation, scopeFunctionType } from "./astUtils";
 import type { BuiltParameters } from "./astUtils";
+import type { CommonJsBindings } from "./commonJs";
 import { CfgBuilder } from "./cfg";
 import { Diagnostics, syntaxKindName } from "./diagnostics";
 
@@ -51,6 +52,7 @@ export interface LoweringContext {
     buildClassExpression?: (node: ts.ClassExpression, name: string) => ClassDto;
     /** File/namespace bindings represented as static fields of the owning %dflt class. */
     moduleFields: Map<ts.Symbol, FieldSignatureDto>;
+    commonJsBindings: CommonJsBindings;
 }
 
 export interface ClosureCapture {
