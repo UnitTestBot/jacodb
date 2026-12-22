@@ -158,7 +158,7 @@ describe("for-await iterator acquisition and Async-from-Sync values", () => {
             const roundTripped = JSON.parse(serializeEtsFile(file));
             const statements = methodByName(roundTripped, "run").body!.cfg.blocks.flatMap((block) => block.stmts);
             const snapshotIndex = statements.findIndex((statement) => statement._ === "AssignStmt"
-                && statement.right._ === "Local" && statement.right.name === "input");
+                && statement.right._ === "ClosureFieldRef" && statement.right.fieldName === "input");
             const snapshot = statements[snapshotIndex];
             const lookups = statements.filter((statement) => statement._ === "AssignStmt"
                 && statement.right._ === "PropertyRef");
@@ -167,7 +167,7 @@ describe("for-await iterator acquisition and Async-from-Sync values", () => {
 
             expect(diagnostics.messages).toEqual([]);
             expect(validateEtsFile(roundTripped)).toEqual([]);
-            expect(snapshot).toMatchObject({ _: "AssignStmt", left: { _: "Local" }, right: { _: "Local", name: "input" } });
+            expect(snapshot).toMatchObject({ _: "AssignStmt", left: { _: "Local" }, right: { _: "ClosureFieldRef", fieldName: "input" } });
             expect(snapshot.left.name).not.toBe("input");
             expect(lookups).toHaveLength(2);
             expect(calls).toHaveLength(2);

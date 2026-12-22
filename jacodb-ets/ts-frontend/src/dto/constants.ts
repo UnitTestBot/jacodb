@@ -67,6 +67,7 @@ export const Modifier = {
     OUT: 1 << 12,
     OVERRIDE: 1 << 13,
     DECLARE: 1 << 14,
+    OBJECT_LITERAL_METHOD: 1 << 15,
 } as const;
 
 export type ModifierName = keyof typeof Modifier;

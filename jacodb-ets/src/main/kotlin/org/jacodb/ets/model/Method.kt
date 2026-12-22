@@ -24,6 +24,9 @@ interface EtsMethod : Base, CommonMethod {
     val signature: EtsMethodSignature
     val typeParameters: List<EtsType>
 
+    val isObjectLiteralMethod: Boolean
+        get() = hasModifier(EtsModifier.OBJECT_LITERAL_METHOD)
+
     /** Null preserves unknown strictness for legacy or synthetic methods. */
     val isStrictMode: Boolean?
         get() = null
