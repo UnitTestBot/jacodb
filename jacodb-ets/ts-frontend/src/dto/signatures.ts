@@ -42,12 +42,14 @@ export interface ClassSignatureDto {
     declaringNamespace?: NamespaceSignatureDto;
 }
 
+export type KnownSymbolKey = "iterator" | "nodeInspectCustom";
+
 export interface FieldSignatureDto {
     declaringClass: ClassSignatureDto;
     name: string;
     type: TypeDto;
     /** Symbol keys remain distinct from string-named lookalikes. */
-    wellKnownSymbol?: "iterator";
+    wellKnownSymbol?: KnownSymbolKey;
 }
 
 export interface MethodParameterDto {
@@ -63,7 +65,7 @@ export interface MethodSignatureDto {
     name: string;
     parameters: MethodParameterDto[];
     returnType: TypeDto;
-    wellKnownSymbol?: "iterator";
+    wellKnownSymbol?: KnownSymbolKey;
 }
 
 export interface LocalSignatureDto {
