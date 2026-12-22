@@ -2486,7 +2486,11 @@ function collectCapturedIdentifiers(
             }
             if (symbol !== undefined && !seen.has(symbol)) {
                 seen.add(symbol);
-                if (symbol.declarations?.some(isCapturableDeclaration)) {
+                // Ambient declarations describe runtime names, not slots in the enclosing lexical environment.
+                // Resolving a name during closure creation would incorrectly move its read out of the body.
+                const hasLexicalDeclaration = symbol.declarations?.some((declaration) =>
+                    isCapturableDeclaration(declaration) && !declaration.getSourceFile().isDeclarationFile);
+                if (hasLexicalDeclaration) {
                     captures.set(symbol, node);
                 }
             }

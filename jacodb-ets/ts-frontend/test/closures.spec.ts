@@ -59,6 +59,28 @@ describe("closures", () => {
         );
     });
 
+    it("leaves ambient globals in the closure body and captures actual shadows", () => {
+        const { file } = lower(`
+            export const run = (fail: boolean): number => {
+                if (fail) throw new Error("failure");
+                return 1;
+            };
+            function makeShadow(Error: (message: string) => string) {
+                return () => Error("shadow");
+            }
+        `);
+        const ambient = methodByName(file, "%AM0$%dflt");
+        const shadow = methodByName(file, "%AM1$makeShadow");
+
+        expect(ambient.signature.parameters).toEqual([{ name: "fail", type: { _: "BooleanType" } }]);
+        expect(ambient.body?.cfg.blocks.flatMap((block) => block.stmts)).toContainEqual(
+            expect.objectContaining({ _: "ThrowStmt" }),
+        );
+        expect(shadow.signature.parameters[0]).toMatchObject({
+            type: { _: "LexicalEnvType", closures: [{ name: "Error" }] },
+        });
+    });
+
     it("lowers function expressions and block bodies", () => {
         const { file } = lower(`
             const f = function (a: number): number {
