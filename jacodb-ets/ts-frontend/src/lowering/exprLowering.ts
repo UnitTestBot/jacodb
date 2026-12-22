@@ -39,7 +39,17 @@ import {
     PATTERN_PARAMETER_PREFIX,
 } from "../dto/constants";
 import { FieldDto } from "../dto/model";
-import { bindingIdentifier, buildParameters, BuiltParameters, classLikeDeclarationOf, memberName, modifiersOf, returnTypeOf, unsupportedClassDeclarationReason } from "./astUtils";
+import {
+    bindingIdentifier,
+    buildParameters,
+    BuiltParameters,
+    classLikeDeclarationOf,
+    memberName,
+    modifiersOf,
+    returnTypeOf,
+    scopeFunctionImplementation,
+    unsupportedClassDeclarationReason,
+} from "./astUtils";
 import { BinaryOp, RelationOp, UnaryOp } from "../dto/ops";
 import {
     ClassSignatureDto,
@@ -1130,10 +1140,9 @@ export class ExprLowerer {
     lowerCall(node: ts.CallExpression): ValueDto {
         const callee = unwrapTransparentExpression(node.expression);
 
-        // Namespace calls require a module-object receiver that is not represented in EtsIR.
-        if (ts.isPropertyAccessExpression(callee)
-            && this.importedScopeFunctionField(callee) !== undefined) {
-            throw new LoweringError("module namespace call receiver is not represented in EtsIR");
+        if (ts.isPropertyAccessExpression(callee)) {
+            const imported = this.lowerNamespaceCall(node, callee);
+            if (imported !== undefined) return imported;
         }
 
         if (ts.isPropertyAccessExpression(callee) && this.isProjectClassProperty(callee.expression)) {
@@ -2129,6 +2138,40 @@ export class ExprLowerer {
         return base !== undefined && ts.isClassDeclaration(base) && this.hasUnrepresentedStringKey(base, visited);
     }
 
+    private lowerNamespaceCall(node: ts.CallExpression, callee: ts.PropertyAccessExpression): ValueDto | undefined {
+        const receiver = unwrapTransparentExpression(callee.expression);
+        if (!ts.isIdentifier(receiver)) return undefined;
+
+        const binding = this.m.checker.getSymbolAtLocation(receiver)?.declarations?.find(ts.isNamespaceImport);
+        const field = this.importedScopeFunctionField(callee);
+        if (binding === undefined && field === undefined) return undefined;
+        if (binding?.parent.isTypeOnly) throw new LoweringError("type-only namespace has no runtime binding");
+
+        const module = this.m.converter.symbolOf(receiver)?.valueDeclaration;
+        if (field === undefined) {
+            if (module === undefined || !ts.isSourceFile(module) || !isProjectFile(module)) return undefined;
+            throw new LoweringError("namespace call has no exported function binding");
+        }
+
+        // Check the actual export before following aliases. EtsIR has no module object
+        // to use as a receiver, so indirect and receiver-sensitive calls must stay unsupported.
+        const exported = this.m.checker.getSymbolAtLocation(callee.name);
+        const implementation = scopeFunctionImplementation(exported);
+        const direct = binding !== undefined && implementation !== undefined && implementation.parent === module
+            && !ts.isOptionalChain(node) && !ts.isOptionalChain(callee);
+        if (!direct || !canOmitNamespaceReceiver(implementation)) {
+            throw new LoweringError("module namespace call receiver is not represented in EtsIR");
+        }
+
+        // Snapshot the live function binding before evaluating any argument.
+        return {
+            _: "PtrCallExpr",
+            ptr: this.materialize(field, field.field.type),
+            method: this.methodSignatureForCall(node, field.field.name, field.field.declaringClass),
+            args: this.lowerCallArguments(node),
+        };
+    }
+
     private importedScopeFunctionField(node: ts.PropertyAccessExpression): StaticFieldRefDto | undefined {
         const receiver = unwrapTransparentExpression(node.expression);
         if (!ts.isIdentifier(node.name) || !ts.isIdentifier(receiver)) return undefined;
@@ -2550,6 +2593,57 @@ function unwrapTransparentExpression(node: ts.Expression): ts.Expression {
         node = node.expression;
     }
     return node;
+}
+
+// The result depends only on syntax. Scan each imported module once, even when
+// several methods call its exports. Weak keys do not retain completed programs.
+const receiverIndependent = new WeakMap<ts.SourceFile, ReadonlySet<ts.FunctionDeclaration>>();
+
+function canOmitNamespaceReceiver(decl: ts.FunctionDeclaration): boolean {
+    const file = decl.getSourceFile();
+    let functions = receiverIndependent.get(file);
+    if (functions === undefined) {
+        functions = receiverIndependentFunctions(file);
+        receiverIndependent.set(file, functions);
+    }
+    return functions.has(decl);
+}
+
+function receiverIndependentFunctions(file: ts.SourceFile): ReadonlySet<ts.FunctionDeclaration> {
+    const candidates = new Set<ts.FunctionDeclaration>();
+    const writes = new Set<string>();
+
+    // A replacement function could observe the receiver. Conservatively include
+    // shadowing names, destructuring, loop targets and nested uses of this.
+    for (const statement of file.statements) {
+        const pending: { node: ts.Node; target: boolean }[] = [{ node: statement, target: false }];
+        let readsThis = false;
+        while (pending.length > 0) {
+            const { node, target } = pending.pop()!;
+            if (node.kind === ts.SyntaxKind.ThisKeyword) readsThis = true;
+            if (ts.isIdentifier(node)) {
+                if (node.text === "eval") return new Set();
+                if (target) writes.add(node.text);
+            }
+
+            const updated = assignmentTarget(node);
+            if (updated !== undefined) writes.add(updated.text);
+
+            const assignment = ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+                && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+            const loop = ts.isForOfStatement(node) || ts.isForInStatement(node);
+            const destination = assignment ? node.left : loop ? node.initializer : undefined;
+            ts.forEachChild(node, (child) => {
+                pending.push({ node: child, target: target || child === destination });
+            });
+        }
+        if (ts.isFunctionDeclaration(statement) && !readsThis) candidates.add(statement);
+    }
+
+    for (const fn of candidates) {
+        if (fn.name === undefined || writes.has(fn.name.text)) candidates.delete(fn);
+    }
+    return candidates;
 }
 
 /** Identifier binding written by an assignment or an increment/decrement, if any. */
