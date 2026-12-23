@@ -1066,8 +1066,16 @@ export class StmtLowerer {
             const value = this.expr.lowerExpr(decl.initializer);
             this.m.cfg.emit({ _: "AssignStmt", left: local, right: value });
         }
+
         if (local._ === "Local") {
-            this.m.initializeSharedCapture(decl.name, local, decl.initializer !== undefined);
+            const hasInitializer = decl.initializer !== undefined;
+            const shared = this.m.initializeSharedCapture(decl.name, local, hasInitializer);
+            const isLet = (decl.parent.flags & ts.NodeFlags.Let) !== 0;
+
+            // A shared cell already stores undefined. A var redeclaration must not reset its value.
+            if (isLet && !shared && !hasInitializer) {
+                this.m.cfg.emit({ _: "AssignStmt", left: local, right: constant("undefined", UNDEFINED_TYPE) });
+            }
         }
     }
 
