@@ -26,6 +26,24 @@ function assignmentTo(stmts: StmtDto[], name: string): AssignStmtDto | undefined
 }
 
 describe("straight-line lowering", () => {
+    it("initializes a local let without confusing it with a global or resetting a redeclared var", () => {
+        const { file } = lower(`
+            function shadow() { let Math!: Math; return Math; }
+            function builtin() { return Math; }
+            function redeclare() { var count = 1; var count; return count; }
+        `);
+
+        const local = singleBlockStmts(methodByName(file, "shadow"));
+        const global = singleBlockStmts(methodByName(file, "builtin"));
+        const redeclared = singleBlockStmts(methodByName(file, "redeclare"));
+
+        expect(assignmentTo(local, "Math")?.right).toEqual({
+            _: "Constant", value: "undefined", type: { _: "UndefinedType" },
+        });
+        expect(assignmentTo(global, "Math")).toBeUndefined();
+        expect(assigns(redeclared).filter(({ left }) => left._ === "Local" && left.name === "count")).toHaveLength(1);
+    });
+
     it("lowers literal initializers to constants", () => {
         const stmts = bodyStmts(`let x = 42; let s = "hi"; let b = true; let n = null; let u = undefined;`);
         expect(stmts).toEqual([

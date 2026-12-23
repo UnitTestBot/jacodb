@@ -201,9 +201,9 @@ export class MethodContext {
         for (const capture of captures) this.sharedCaptures.set(capture.symbol, capture);
     }
 
-    initializeSharedCapture(identifier: ts.Identifier, local: LocalDto, hasInitializer: boolean): void {
+    initializeSharedCapture(identifier: ts.Identifier, local: LocalDto, hasInitializer: boolean): boolean {
         const symbol = this.symbolForIdentifier(identifier);
-        if (symbol === undefined || this.sharedCaptures.get(symbol)?.supportsSharedCell !== true) return;
+        if (symbol === undefined || this.sharedCaptures.get(symbol)?.supportsSharedCell !== true) return false;
 
         const slotType = hasInitializer ? local.type : UNKNOWN_TYPE;
         const type: LexicalEnvTypeDto = {
@@ -231,6 +231,7 @@ export class MethodContext {
             fieldName: local.name,
             type: slotType,
         });
+        return true;
     }
 
     initializeDeferredSharedCapture(identifier: ts.Identifier, local: LocalDto): ClosureFieldRefDto | undefined {
